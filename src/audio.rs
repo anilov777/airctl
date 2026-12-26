@@ -83,12 +83,15 @@ impl Ring {
             return Ok(None);
         }
         let broken = self.broken;
-        self.until = None;
+        self.until = match decision {
+            Decision::Finish { next } => next,
+            _ => None,
+        };
         self.phase = 0;
         self.sum = 0.0;
         self.broken = false;
         self.samples.clear();
-        if decision == Decision::Finish
+        if matches!(decision, Decision::Finish { .. })
             && !broken
             && clip.len() >= RATE / 10
             && clip.iter().any(|x| x.abs() > 0.001)
@@ -342,6 +345,46 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_phrases_keep_the_first_audio_of_the_next_opening() {
+        for offset in [0, 5, 55] {
+            let mut gate = Gate::default();
+            let mut ring = Ring::new();
+            let mut clip = Vec::new();
+            let epoch = Instant::now();
+            let mut observe = |ms, ratio| {
+                gate.observe(Some((ratio, true)), 0.1, epoch + Duration::from_millis(ms))
+            };
+            ring.advance(observe(0, 0.3), &mut clip).unwrap();
+            ring.push(&[0.5_f32; 2400], 16000, 1, epoch);
+            for (ms, ratio) in [(150, 0.3), (200, 0.), (500, 0.)] {
+                ring.advance(observe(ms, ratio), &mut clip).unwrap();
+            }
+            let next = 600 + offset;
+            let first = ring
+                .advance(observe(next, 0.3), &mut clip)
+                .unwrap()
+                .unwrap();
+            assert_eq!(first, vec![0.5; 2400]);
+            ring.push(
+                &[0.25_f32; 2400],
+                16000,
+                1,
+                epoch + Duration::from_millis(next),
+            );
+            let confirmed = observe(next + 150, 0.3);
+            assert!(matches!(
+                confirmed,
+                Decision::Buffer {
+                    confirmed: true,
+                    ..
+                }
+            ));
+            ring.advance(confirmed, &mut clip).unwrap();
+            assert_eq!(clip, vec![0.25; 2400]);
+        }
+    }
+
+    #[test]
     fn downmix_and_resample_across_uneven_callbacks_without_drift() {
         let now = Instant::now();
         for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
@@ -373,7 +416,11 @@ mod tests {
         );
         ring.until = Some(now + Duration::from_secs(1));
         ring.push(&[0_f32; 1600], 16_000, 1, now);
-        assert!(ring.advance(Decision::Finish, &mut clip).unwrap().is_none());
+        assert!(
+            ring.advance(Decision::Finish { next: None }, &mut clip)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -385,13 +432,16 @@ mod tests {
         ring.until = Some(now + Duration::from_secs(1));
         ring.push(&[0.5_f32; RING_SIZE + 1], 16_000, 1, now);
         assert_eq!(ring.samples.capacity(), cap);
-        assert!(ring.advance(Decision::Finish, &mut clip).is_err());
+        assert!(
+            ring.advance(Decision::Finish { next: None }, &mut clip)
+                .is_err()
+        );
         assert!(ring.samples.is_empty() && clip.is_empty());
 
         ring.until = Some(now + Duration::from_secs(1));
         ring.push(&[0.5_f32; 1600], 16_000, 1, now);
         assert_eq!(
-            ring.advance(Decision::Finish, &mut clip)
+            ring.advance(Decision::Finish { next: None }, &mut clip)
                 .unwrap()
                 .unwrap()
                 .len(),
@@ -399,6 +449,9 @@ mod tests {
         );
         clip.resize(MAX_SAMPLES, 0.5);
         ring.samples.push_back(0.5);
-        assert!(ring.advance(Decision::Finish, &mut clip).is_err());
+        assert!(
+            ring.advance(Decision::Finish { next: None }, &mut clip)
+                .is_err()
+        );
     }
 }

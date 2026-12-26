@@ -124,3 +124,5 @@ The app uses one Rust executable with these local files.
 Run `cargo test --locked --all-features` and
 `cargo clippy --locked --all-features --all-targets -- -D warnings`.
 The automatic tests use synthetic input and do not move the mouse or require a webcam.
+After downloading the models, run `cargo run --locked -- --check-models --cpu` to
+load them and check a blank frame without starting the camera or microphone.

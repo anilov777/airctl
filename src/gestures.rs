@@ -113,6 +113,13 @@ impl Gestures {
         }
     }
 
+    /// Preserve a held fist or pinch until the hand opens after a reload.
+    pub fn reconfigure(&mut self, config: GestureConfig) {
+        self.config = config;
+        self.x = OneEuro::new(config.min_cutoff, config.beta);
+        self.y = OneEuro::new(config.min_cutoff, config.beta);
+    }
+
     pub fn label(&self) -> &'static str {
         self.label
     }
@@ -420,6 +427,21 @@ mod tests {
         assert!(step(&mut g, &fist, 5300, true).is_empty());
         assert_eq!(step(&mut g, &fist, 6800, true), [TogglePause]);
         assert!(step(&mut g, &fist, 8500, false).is_empty());
+    }
+
+    #[test]
+    fn reload_cannot_repeat_a_click_or_resume_a_held_fist() {
+        let mut g = Gestures::new(GestureConfig::default());
+        assert_eq!(step(&mut g, &pinch(12), 0, false), [RightClick]);
+        g.reset();
+        g.reconfigure(GestureConfig::default());
+        assert!(step(&mut g, &pinch(12), 20, false).is_empty());
+        step(&mut g, &curled(4), 30, false);
+        assert_eq!(step(&mut g, &curled(4), 1530, false), [TogglePause]);
+        g.reset();
+        g.reconfigure(GestureConfig::default());
+        assert!(step(&mut g, &curled(4), 1600, true).is_empty());
+        assert!(step(&mut g, &curled(4), 3300, true).is_empty());
     }
 
     #[test]

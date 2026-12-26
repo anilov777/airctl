@@ -68,6 +68,10 @@ impl eframe::App for Hud {
             )
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+        if new.is_none() && notice.starts_with("Camera unavailable") {
+            self.texture = None;
+            self.last = None;
+        }
         if !visible {
             self.texture = None;
             self.last = None;

@@ -21,6 +21,28 @@ use std::{
 
 const STALE: Duration = Duration::from_millis(350);
 
+fn usable(captured: Instant, accept_after: Instant, now: Instant) -> bool {
+    captured >= accept_after
+        && now
+            .checked_duration_since(captured)
+            .is_some_and(|age| age <= STALE)
+}
+
+#[test]
+fn a_reload_or_capture_stall_invalidates_old_input() {
+    let reload = Instant::now();
+    let before = reload - Duration::from_millis(1);
+    assert!(!usable(before, reload, reload));
+    assert!(!usable(
+        reload,
+        reload,
+        reload + STALE + Duration::from_millis(1)
+    ));
+    assert!(usable(reload, reload, reload + STALE));
+    let reconnected = reload + Duration::from_secs(8);
+    assert!(usable(reconnected, reload, reconnected));
+}
+
 pub struct Tracker {
     pub view: Shared,
     pub path: PathBuf,
@@ -74,6 +96,7 @@ impl Tracker {
         let mut last = String::from("None");
         let start = Instant::now();
         let mut last_frame = start;
+        let mut accept_after = start;
         let mut rx = camera::start(config.camera, stop.clone())?;
         while !stop.load(Ordering::Acquire) {
             let capture = rx.recv_timeout(Duration::from_millis(50));
@@ -92,17 +115,19 @@ impl Tracker {
                             }
                             config = next;
                             router = actions;
-                            gestures = Gestures::new(config.gestures);
+                            gestures.reconfigure(config.gestures);
                             notice.clear();
                             drop(voice.take());
                             voice = self.microphone(&config, &mut notice);
                         }
                     },
                 }
+                accept_after = Instant::now();
                 self.publish(&wake, paused, &notice, || None);
             }
             let frame = match capture {
-                Ok(Ok(frame)) if frame.time.elapsed() <= STALE => frame,
+                Ok(Ok(frame)) if frame.time < accept_after => continue,
+                Ok(Ok(frame)) if usable(frame.time, accept_after, Instant::now()) => frame,
                 Err(RecvTimeoutError::Disconnected) => bail!("Camera thread stopped"),
                 Err(RecvTimeoutError::Timeout) if last_frame.elapsed() < STALE => continue,
                 _ => {
@@ -126,7 +151,7 @@ impl Tracker {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            if frame.time.elapsed() > STALE {
+            if !usable(frame.time, accept_after, Instant::now()) {
                 desktop.apply(gestures.reset(), &mut paused)?;
                 if let Some(v) = &mut voice {
                     v.update(None, config.mouth_threshold, true, Instant::now());

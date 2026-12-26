@@ -9,7 +9,7 @@ const MAX_FRAME_GAP: Duration = CLOSE_AFTER;
 pub(crate) enum Decision {
     Discard,
     Buffer { confirmed: bool, until: Instant },
-    Finish,
+    Finish { next: Option<Instant> },
 }
 
 #[derive(Default)]
@@ -52,9 +52,15 @@ impl Gate {
         self.last = Some(now);
         let mut until = now + MAX_FRAME_GAP;
         self.phase = match (&self.phase, ratio > threshold) {
-            (Phase::Closing(end), _) if now >= *end => {
-                self.phase = Phase::Closed;
-                return Decision::Finish;
+            (Phase::Closing(end), open) if now >= *end => {
+                self.phase = if open {
+                    Phase::Opening(now)
+                } else {
+                    Phase::Closed
+                };
+                return Decision::Finish {
+                    next: open.then_some(until),
+                };
             }
             (Phase::Closed | Phase::Opening(_), false) => {
                 self.phase = Phase::Closed;
@@ -113,7 +119,7 @@ mod tests {
                 }
             ));
         }
-        assert_eq!(observe(1000, SHUT), Decision::Finish);
+        assert_eq!(observe(1000, SHUT), Decision::Finish { next: None });
         assert_eq!(observe(1001, SHUT), Decision::Discard);
     }
 
@@ -133,7 +139,7 @@ mod tests {
         );
         assert_eq!(
             gate.observe(SHUT, 0.1, shut + CLOSE_AFTER),
-            Decision::Finish
+            Decision::Finish { next: None }
         );
     }
 
