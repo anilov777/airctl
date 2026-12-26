@@ -3,3 +3,31 @@ name = "airctl"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+publish = false
+
+[features]
+default = []
+directml = ["ort/directml"]
+coreml = ["ort/coreml"]
+cuda = ["ort/cuda"]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "ndarray", "api-23"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native", "decoding"] }
+enigo = "0.6.1"
+ctrlc = "3.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.25"

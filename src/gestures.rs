@@ -1,0 +1,437 @@
+use crate::filter::OneEuro;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+pub type Hand = [[f32; 3]; 21];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GestureConfig {
+    pub palm_cursor: bool,
+    /// Fraction of palm size at which a pinch begins.
+    pub pinch: f32,
+    /// Movement multiplier around the middle of the camera image.
+    pub sensitivity: f32,
+    pub min_cutoff: f32,
+    pub beta: f32,
+    /// Fraction of image height per wheel step.
+    pub scroll_step: f32,
+}
+
+impl Default for GestureConfig {
+    fn default() -> Self {
+        Self {
+            palm_cursor: false,
+            pinch: 0.24,
+            sensitivity: 1.45,
+            min_cutoff: 1.1,
+            beta: 12.0,
+            scroll_step: 0.04,
+        }
+    }
+}
+
+impl GestureConfig {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(0.05..=0.5).contains(&self.pinch) {
+            return Err("pinch must be between 0.05 and 0.5");
+        }
+        if !(0.1..=5.0).contains(&self.sensitivity) {
+            return Err("sensitivity must be between 0.1 and 5");
+        }
+        if !(0.1..=60.0).contains(&self.min_cutoff) || !(0.0..=100.0).contains(&self.beta) {
+            return Err("min_cutoff must be between 0.1 and 60 and beta between 0 and 100");
+        }
+        if !(0.005..=0.5).contains(&self.scroll_step) {
+            return Err("scroll_step must be between 0.005 and 0.5");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Action {
+    Move(i32, i32),
+    LeftClick,
+    LeftDown,
+    LeftUp,
+    RightClick,
+    Scroll(i32),
+    TogglePause,
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Ready,
+    Pinching(Duration),
+    Dragging,
+    Right,
+    Scrolling(f32),
+    Fist(Duration),
+    HeldFist,
+    WaitForRelease,
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+// Require both a straight finger and a tip pointing away from the wrist.
+// Comparing lengths keeps this independent of hand rotation and handedness.
+fn extended(hand: &Hand, tip: usize) -> bool {
+    let base = hand[tip - 3];
+    let joint = hand[tip - 2];
+    let end = hand[tip];
+    distance(end, hand[0]) > distance(joint, hand[0])
+        && distance(base, end) > 0.82 * (distance(base, joint) + distance(joint, end))
+}
+
+pub struct Gestures {
+    config: GestureConfig,
+    x: OneEuro,
+    y: OneEuro,
+    mode: Mode,
+    label: &'static str,
+}
+
+impl Gestures {
+    pub fn new(config: GestureConfig) -> Self {
+        Self {
+            config,
+            x: OneEuro::new(config.min_cutoff, config.beta),
+            y: OneEuro::new(config.min_cutoff, config.beta),
+            mode: Mode::Ready,
+            label: "No hand",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.label
+    }
+
+    /// A lost or interrupted gesture must never click or leave a button down.
+    pub fn reset(&mut self) -> Vec<Action> {
+        self.x.reset();
+        self.y.reset();
+        self.label = "No hand";
+        let release = matches!(self.mode, Mode::Dragging);
+        self.mode = match self.mode {
+            Mode::Ready | Mode::Scrolling(_) | Mode::Fist(_) => Mode::Ready,
+            Mode::HeldFist => Mode::HeldFist,
+            _ => Mode::WaitForRelease,
+        };
+        if release {
+            vec![Action::LeftUp]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn cursor(&mut self, hand: &Hand, now: Duration, bounds: Bounds) -> Action {
+        let point = hand[if self.config.palm_cursor { 9 } else { 8 }];
+        let sensitivity = self.config.sensitivity;
+        let position = |value: f32, origin: i32, size: i32| {
+            let fraction = (0.5 + (value - 0.5) * sensitivity).clamp(0.0, 1.0);
+            origin.saturating_add((fraction * (size - 1) as f32).round() as i32)
+        };
+        Action::Move(
+            position(self.x.sample(1.0 - point[0], now), bounds.x, bounds.width),
+            position(self.y.sample(point[1], now), bounds.y, bounds.height),
+        )
+    }
+
+    /// Pass unmirrored camera coordinates and a monotonic time. A positive
+    /// wheel step scrolls down. Keep calling this while paused to allow resume.
+    pub fn update(
+        &mut self,
+        hand: Option<&Hand>,
+        now: Duration,
+        bounds: Bounds,
+        paused: bool,
+    ) -> Vec<Action> {
+        let Some(h) = hand else {
+            return self.reset();
+        };
+        let palm = distance(h[5], h[17]).max(distance(h[0], h[9]));
+        if !h.iter().flatten().all(|v| v.is_finite()) || !palm.is_finite() || palm < 0.01 {
+            return self.reset();
+        }
+        let fingers = [8, 12, 16, 20].map(|tip| extended(h, tip));
+        if fingers == [false; 4] {
+            self.label = "Fist";
+            match self.mode {
+                Mode::HeldFist => {}
+                Mode::Fist(start) => {
+                    if now.saturating_sub(start) >= Duration::from_millis(1500) {
+                        self.mode = Mode::HeldFist;
+                        return vec![Action::TogglePause];
+                    }
+                }
+                _ => {
+                    let actions = self.reset();
+                    self.label = "Fist";
+                    self.mode = Mode::Fist(now);
+                    return actions;
+                }
+            }
+            return Vec::new();
+        }
+
+        let index = distance(h[4], h[8]);
+        let middle = distance(h[4], h[12]);
+        let pinch = self.config.pinch * palm;
+        let release = pinch * 1.45;
+        if paused || bounds.width < 1 || bounds.height < 1 {
+            let actions = self.reset();
+            self.mode = if index <= release || middle <= release {
+                Mode::WaitForRelease
+            } else {
+                Mode::Ready
+            };
+            self.label = if paused { "Paused" } else { "No display" };
+            return actions;
+        }
+
+        // Once a pinch starts, retain its finger until it clearly opens.
+        // This also prevents a quick left-to-right switch from clicking twice.
+        match self.mode {
+            Mode::Pinching(_) | Mode::Dragging if index > release => {
+                let dragging = matches!(self.mode, Mode::Dragging);
+                self.mode = if middle > release {
+                    Mode::Ready
+                } else {
+                    Mode::WaitForRelease
+                };
+                self.label = if dragging { "Drop" } else { "Click" };
+                return vec![if dragging {
+                    Action::LeftUp
+                } else {
+                    Action::LeftClick
+                }];
+            }
+            Mode::Pinching(start) => {
+                if now.saturating_sub(start) > Duration::from_millis(250) {
+                    self.mode = Mode::Dragging;
+                    self.label = "Drag";
+                    return vec![Action::LeftDown, self.cursor(h, now, bounds)];
+                }
+                return Vec::new();
+            }
+            Mode::Dragging => return vec![self.cursor(h, now, bounds)],
+            Mode::Right if middle <= release => return Vec::new(),
+            Mode::Right | Mode::WaitForRelease | Mode::Fist(_) | Mode::HeldFist => {
+                if index <= release || middle <= release {
+                    self.mode = Mode::WaitForRelease;
+                    self.label = "Release";
+                    return Vec::new();
+                }
+            }
+            Mode::Ready | Mode::Scrolling(_) => {}
+        }
+
+        if index <= pinch && index <= middle {
+            self.mode = Mode::Pinching(now);
+            self.label = "Pinch";
+            return Vec::new();
+        }
+        if middle <= pinch {
+            self.mode = Mode::Right;
+            self.label = "Right click";
+            return vec![Action::RightClick];
+        }
+        if fingers == [true, true, false, false] {
+            self.label = "Scroll";
+            let y = (h[8][1] + h[12][1]) / 2.0;
+            if let Mode::Scrolling(anchor) = self.mode {
+                let delta = y - anchor;
+                let step = self.config.scroll_step;
+                let ticks = (delta / step) as i32;
+                if ticks != 0 {
+                    self.mode = Mode::Scrolling(y - delta % step);
+                    return vec![Action::Scroll(ticks.clamp(-5, 5))];
+                }
+            } else {
+                self.mode = Mode::Scrolling(y);
+            }
+            return Vec::new();
+        }
+        self.label = "Move";
+        self.mode = Mode::Ready;
+        vec![self.cursor(h, now, bounds)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+
+    const DESKTOP: Bounds = Bounds {
+        x: -3840,
+        y: -360,
+        width: 6400,
+        height: 2160,
+    };
+
+    fn open() -> Hand {
+        let mut hand = [[0.5, 0.8, 0.0]; 21];
+        hand[4] = [0.2, 0.5, 0.0];
+        for (i, finger) in hand[5..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            for (j, p) in finger.iter_mut().enumerate() {
+                *p = [0.4 + i as f32 * 0.1, 0.5 - j as f32 * 0.1, 0.0];
+            }
+        }
+        hand
+    }
+
+    fn curled(count: usize) -> Hand {
+        let mut h = open();
+        for tip in [20, 16, 12, 8].into_iter().take(count) {
+            h[tip][1] = 0.56;
+        }
+        h
+    }
+
+    fn pinch(tip: usize) -> Hand {
+        let mut h = open();
+        h[4] = h[tip];
+        h
+    }
+
+    fn step(g: &mut Gestures, h: &Hand, ms: u64, paused: bool) -> Vec<Action> {
+        g.update(Some(h), Duration::from_millis(ms), DESKTOP, paused)
+    }
+
+    #[test]
+    fn cursor_mirrors_and_stays_on_large_displays_with_negative_origins() {
+        let mut g = Gestures::new(GestureConfig::default());
+        for (dx, dy, x, y) in [(-0.5, -0.4, 2559, -360), (0.7, 1.0, -3840, 1799)] {
+            let mut hand = open();
+            for p in &mut hand {
+                p[0] += dx;
+                p[1] += dy;
+            }
+            g.reset();
+            assert_eq!(step(&mut g, &hand, 10, false), [Move(x, y)]);
+        }
+        let mut g = Gestures::new(GestureConfig {
+            palm_cursor: true,
+            ..Default::default()
+        });
+        assert_eq!(step(&mut g, &open(), 0, false), [Move(-640, 720)]);
+    }
+
+    #[test]
+    fn pinch_clicks_once_on_release_and_ignores_small_fluctuations() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let mut h = pinch(8);
+        assert!(step(&mut g, &h, 0, false).is_empty());
+        h[4][1] += 0.09;
+        assert!(step(&mut g, &h, 250, false).is_empty());
+        assert_eq!(step(&mut g, &open(), 251, false), [LeftClick]);
+        assert!(step(&mut g, &pinch(8), 270, false).is_empty());
+        assert_eq!(step(&mut g, &open(), 290, false), [LeftClick]);
+        assert!(matches!(step(&mut g, &open(), 310, false)[..], [Move(..)]));
+    }
+
+    fn begin_drag() -> Gestures {
+        let mut g = Gestures::new(GestureConfig::default());
+        assert!(step(&mut g, &pinch(8), 0, false).is_empty());
+        assert!(matches!(
+            step(&mut g, &pinch(8), 251, false)[..],
+            [LeftDown, Move(..)]
+        ));
+        assert!(matches!(
+            step(&mut g, &pinch(8), 300, false)[..],
+            [Move(..)]
+        ));
+        g
+    }
+
+    #[test]
+    fn drag_releases_once_on_open_pause_fist_missing_or_corrupt_hand() {
+        assert_eq!(step(&mut begin_drag(), &open(), 400, false), [LeftUp]);
+        assert_eq!(step(&mut begin_drag(), &pinch(8), 400, true), [LeftUp]);
+        assert_eq!(step(&mut begin_drag(), &curled(4), 400, false), [LeftUp]);
+        let mut bad = open();
+        bad[16][1] = f32::NAN;
+        assert_eq!(step(&mut begin_drag(), &bad, 400, false), [LeftUp]);
+        let mut g = begin_drag();
+        assert_eq!(
+            g.update(None, Duration::from_secs(1), DESKTOP, false),
+            [LeftUp]
+        );
+        assert!(g.reset().is_empty());
+        assert!(step(&mut g, &pinch(8), 2000, false).is_empty());
+        assert!(matches!(step(&mut g, &open(), 2050, false)[..], [Move(..)]));
+    }
+
+    #[test]
+    fn right_click_is_edge_triggered_even_when_fingers_overlap() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let mut h = pinch(12);
+        assert_eq!(step(&mut g, &h, 0, false), [RightClick]);
+        h[8] = h[12];
+        assert!(step(&mut g, &h, 500, false).is_empty());
+        assert!(step(&mut g, &pinch(8), 600, false).is_empty());
+        assert!(matches!(step(&mut g, &open(), 700, false)[..], [Move(..)]));
+        assert_eq!(step(&mut g, &pinch(12), 710, false), [RightClick]);
+    }
+
+    #[test]
+    fn peace_scroll_accumulates_vertical_motion_in_both_directions() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let peace = |dy| {
+            let mut hand = curled(2);
+            for p in &mut hand {
+                p[1] += dy;
+            }
+            hand
+        };
+        assert!(step(&mut g, &peace(0.0), 0, false).is_empty());
+        assert!(step(&mut g, &peace(0.02), 100, false).is_empty());
+        assert_eq!(step(&mut g, &peace(0.09), 200, false), [Scroll(2)]);
+        assert!(step(&mut g, &peace(0.09), 300, false).is_empty());
+        assert_eq!(step(&mut g, &peace(0.02), 400, false), [Scroll(-1)]);
+        assert_eq!(step(&mut g, &peace(0.4), 500, false), [Scroll(5)]);
+    }
+
+    #[test]
+    fn fist_requires_a_continuous_hold_and_rearms_only_after_opening() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let fist = curled(4);
+        assert!(step(&mut g, &fist, 0, false).is_empty());
+        assert!(step(&mut g, &fist, 1499, false).is_empty());
+        g.reset();
+        assert!(step(&mut g, &fist, 1500, false).is_empty());
+        assert_eq!(step(&mut g, &fist, 3000, false), [TogglePause]);
+        g.reset();
+        assert!(step(&mut g, &fist, 5000, true).is_empty());
+        assert!(step(&mut g, &open(), 5100, true).is_empty());
+        assert!(step(&mut g, &pinch(12), 5200, true).is_empty());
+        assert!(step(&mut g, &fist, 5300, true).is_empty());
+        assert_eq!(step(&mut g, &fist, 6800, true), [TogglePause]);
+        assert!(step(&mut g, &fist, 8500, false).is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_thresholds_and_zero_step() {
+        assert!(GestureConfig::default().validate().is_ok());
+        let mut c = GestureConfig {
+            pinch: f32::NAN,
+            ..Default::default()
+        };
+        assert!(c.validate().is_err());
+        c.pinch = 0.2;
+        c.scroll_step = 0.0;
+        assert!(c.validate().is_err());
+    }
+}

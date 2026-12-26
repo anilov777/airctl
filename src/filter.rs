@@ -1,0 +1,82 @@
+use std::{f32::consts::TAU, time::Duration};
+
+/// One Euro filter for one axis in camera coordinates. Slow motion gets
+/// stronger smoothing. Fast motion raises the cutoff to limit cursor lag.
+pub struct OneEuro {
+    min_cutoff: f32,
+    beta: f32,
+    last: Option<(Duration, f32)>,
+    speed: f32,
+    output: f32,
+}
+
+fn alpha(cutoff: f32, seconds: f32) -> f32 {
+    let k = TAU * cutoff * seconds;
+    k / (1.0 + k)
+}
+
+impl OneEuro {
+    pub fn new(min_cutoff: f32, beta: f32) -> Self {
+        Self {
+            min_cutoff,
+            beta,
+            last: None,
+            speed: 0.0,
+            output: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+
+    pub fn sample(&mut self, value: f32, now: Duration) -> f32 {
+        if let Some((then, previous)) = self.last {
+            let dt = now.saturating_sub(then).as_secs_f32();
+            if dt == 0.0 {
+                return self.output;
+            }
+            let speed = (value - previous) / dt;
+            self.speed += alpha(1.0, dt) * (speed - self.speed);
+            let cutoff = self.min_cutoff + self.beta * self.speed.abs();
+            self.output += alpha(cutoff, dt) * (value - self.output);
+        } else {
+            self.output = value;
+            self.speed = 0.0;
+        }
+        self.last = Some((now, value));
+        self.output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduces_stationary_jitter_but_follows_a_swipe() {
+        let mut filter = OneEuro::new(1.1, 12.0);
+        filter.sample(0.5, Duration::ZERO);
+        let mut raw = 0.0;
+        let mut smooth = 0.0;
+        for i in 1..=90 {
+            let x = if i % 2 == 0 { 0.505 } else { 0.495 };
+            let y = filter.sample(x, Duration::from_millis(33 * i));
+            raw += (x - 0.5).powi(2);
+            smooth += (y - 0.5).powi(2);
+        }
+        assert!(smooth < raw / 25.0);
+        assert!(filter.sample(0.95, Duration::from_millis(33 * 91)) > 0.86);
+    }
+
+    #[test]
+    fn repeated_time_is_stable_and_reset_forgets_the_old_position() {
+        let mut filter = OneEuro::new(1.1, 12.0);
+        let t = Duration::from_millis(1);
+        assert_eq!(filter.sample(0.2, t), 0.2);
+        assert_eq!(filter.sample(0.4, t), 0.2);
+        assert_eq!(filter.sample(0.9, Duration::ZERO), 0.2);
+        filter.reset();
+        assert_eq!(filter.sample(0.8, t), 0.8);
+    }
+}
