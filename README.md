@@ -1,30 +1,126 @@
 # airctl
 
-Control your pointer with a webcam and speak commands on your own computer.
-The app uses local models. The downloads run separately and stay in the ignored models folder.
+Move the mouse with a hand and speak short commands on Windows 11 or macOS.
+After setup, video and speech stay on this computer. There is no sign-in, server,
+or network connection needed to run the app.
+
+Start in preview mode. Check the skeleton and the voice indicator before enabling
+input. The active window receives clicks, typing and shortcuts. Speech recognition
+can mishear a word, and a gesture or a nearby voice can trigger an unintended action.
 
 ## Windows 11 (x64)
 
-Install stable Rust for MSVC, Visual Studio Build Tools with Desktop development with C++,
-the Windows SDK, CMake and LLVM. In PowerShell from this folder, run
+Install [Rust](https://rustup.rs/) with the stable MSVC toolchain, Visual Studio
+Build Tools with Desktop development with C++, a Windows SDK, CMake and LLVM
+(including libclang). Enable camera and microphone access for desktop apps under
+Settings > Privacy & security. In PowerShell in the repository folder run
 
 ```powershell
 .\scripts\download_models.ps1
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
-cargo build --locked
+cargo +stable-x86_64-pc-windows-msvc build --release --locked
+.\target\release\airctl.exe --dry-run --hud
 ```
 
-## macOS (Intel or Apple silicon)
+Change the LLVM path if you installed it elsewhere. If Windows blocks the setup
+script, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\download_models.ps1`
+after reviewing the script. Quit from the tray. For normal use run
+`.\target\release\airctl.exe` without the preview flags.
 
-Install Xcode command line tools, stable Rust and CMake. From this folder run
+## macOS (Apple silicon or Intel)
+
+Install the Xcode command line tools with `xcode-select --install`,
+[stable Rust](https://rustup.rs/) and CMake. Then run
 
 ```sh
 ./scripts/download_models.sh
-cargo build --locked
+cargo build --release --locked
+./target/release/airctl --dry-run --hud
 ```
 
-The scripts check each download against a known SHA-256 hash. The hand models come
-from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), the face models from
-[MediaPipe Face Landmarker](https://huggingface.co/t9749/mediapipe-face-landmarker-onnx),
-and the English voice model from [whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp).
-The scripts also install [ONNX Runtime](https://github.com/microsoft/onnxruntime) beside the models.
+In System Settings > Privacy & Security, allow Camera and Microphone for airctl
+or the terminal that launched it. Allow Accessibility to control the pointer and
+keyboard. Quit from the menu bar and restart after changing permissions.
+For normal use run `./target/release/airctl`.
+
+## Controls
+
+Normal startup leaves the preview hidden. Use the tray or menu bar icon to
+pause or resume tracking, toggle the HUD overlay, reload settings, or quit.
+Closing the preview only hides it. `--dry-run` disables all keyboard and mouse
+output. `--hud` opens the preview at launch. `--no-voice` skips the microphone.
+Pause blocks gestures and voice commands while the camera watches for a resume
+gesture. Quit to turn off the camera and microphone.
+
+| Action | How to do it |
+| --- | --- |
+| Move | Point your index finger. The mint skeleton controls the mouse. |
+| Click | Briefly pinch thumb and index, then release. |
+| Drag | Hold that pinch for over a quarter second. Move and release to drop. |
+| Right-click | Pinch thumb and middle finger. |
+| Scroll | Make a V with index and middle fingers, curl the other two and move vertically. |
+| Pause or resume | Hold a fist for 1.5 seconds, then open your hand. |
+
+Face the camera and speak one phrase at a time. The microphone stream is open
+while voice is enabled. Recognition needs a front-facing mouth above the opening
+threshold for at least 150 milliseconds. Closing your mouth for 400 milliseconds
+ends the phrase. Looking away or losing tracking can discard it. Pause between
+phrases and keep each under 28 seconds.
+
+Say **copy**, **paste**, **undo**, **switch window**, **close window**, **scroll up**,
+**scroll down**, **press enter**, **mute** (system volume), or **pause**.
+Say **type** followed by your text to dictate. Check the result before sending.
+Resume with the tray or a fist.
+
+## Settings
+
+First run creates `~/.config/airctl/config.toml` (on Windows, under
+`%USERPROFILE%\.config\airctl`). Edit the existing values and select
+**Reload Config**. A bad edit leaves the previous settings in use.
+
+- `camera = 0` selects the first camera. Increase it to try another.
+- `voice = false` disables microphone capture. `mouth_threshold = 0.10` is the
+  inner lip gap divided by mouth width. Raise it if listening starts too easily.
+- Under `[gestures]`, set `palm_cursor = true` to follow the middle knuckle.
+  A higher `sensitivity` reaches the edges with less movement. Increase
+  `pinch` for less finger contact or `scroll_step` for slower scrolling.
+  Lower `min_cutoff` for steadier small movements. Raise `beta` for quicker turns.
+- Add lines to the existing `[macros]` section. Use a new phrase on the left
+  and one of the commands above on the right. Macros cannot run shell commands.
+
+```toml
+[macros]
+"next app" = "switch window"
+"my sign off" = "type Best wishes, Sam"
+```
+
+## Models and acceleration
+
+The setup scripts check every download against a pinned SHA-256 hash.
+They save the models and native ONNX Runtime library in `models/`.
+Keep that folder beside the executable when moving it, or set `AIRCTL_MODELS`
+to its full path. Use only a trusted folder since the app loads native code from it.
+For a larger English speech model pass `-Voice base` on Windows or `base` on
+macOS to the setup script and set `voice_model = "base"` in the settings.
+
+The default uses the CPU. Add the matching flag to the build command for graphics
+acceleration. The app falls back to CPU if the graphics provider fails. Use
+`--cpu` to force it.
+
+| Platform | Setup | Build flag |
+| --- | --- | --- |
+| Windows DirectML | Run the script with `-Runtime directml` | `--features directml` |
+| Windows CUDA | Install matching CUDA 12 and cuDNN 9 libraries, then use `-Runtime cuda` | `--features cuda` |
+| macOS Core ML | Use the normal download | `--features coreml` |
+
+The hand models come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo),
+the face models from [MediaPipe Face Landmarker](https://huggingface.co/t9749/mediapipe-face-landmarker-onnx),
+and the English speech models from [whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp).
+The scripts also install [ONNX Runtime](https://github.com/microsoft/onnxruntime).
+The app uses one Rust executable with these local files.
+
+## Tests
+
+Run `cargo test --locked --all-features` and
+`cargo clippy --locked --all-features --all-targets -- -D warnings`.
+The automatic tests use synthetic input and do not move the mouse or require a webcam.

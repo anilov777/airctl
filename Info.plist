@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.github.anilov777.airctl</string>
+    <key>CFBundleName</key>
+    <string>airctl</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Track your hand gestures and mouth movement locally.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Recognize spoken commands and dictation on this Mac.</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>

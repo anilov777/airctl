@@ -1,99 +1,75 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod camera;
 mod commands;
+mod config;
 mod filter;
 mod gate;
 mod gestures;
+mod hud;
 mod input;
 mod runtime;
+mod tracking;
+mod tray;
 mod vision;
 
-use anyhow::{Result, bail};
-use gestures::{GestureConfig, Gestures};
-use input::Desktop;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::RecvTimeoutError,
-    },
-    time::{Duration, Instant},
-};
+use anyhow::Result;
+use std::sync::{Arc, Mutex};
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(e) = launch() {
+        eprintln!("airctl: {e:#}");
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+            let message: Vec<_> = format!("{e:#}").encode_utf16().chain([0]).collect();
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    message.as_ptr(),
+                    windows_sys::w!("airctl"),
+                    MB_ICONERROR,
+                );
+            }
+        }
+        std::process::exit(1);
+    }
+}
+
+fn launch() -> Result<()> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::HiDpi::*;
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let cpu = std::env::args().any(|a| a == "--cpu");
-    let dry = std::env::args().any(|a| a == "--dry-run");
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    for arg in &args {
+        anyhow::ensure!(
+            matches!(arg.as_str(), "--cpu" | "--dry-run" | "--hud" | "--no-voice"),
+            "Unknown option {arg}"
+        );
+    }
+    let flag = |name: &str| args.iter().any(|arg| arg == name);
+    let view = Arc::new(Mutex::new(hud::View {
+        dry_run: flag("--dry-run"),
+        visible: flag("--hud"),
+        notice: "Starting camera".into(),
+        ..Default::default()
+    }));
+    let cpu = flag("--cpu");
+    let voice = !flag("--no-voice");
+    let path = config::path()?;
     let dir = runtime::models()?;
     runtime::init(&dir, cpu)?;
-    let mut vision = vision::Vision::new(&dir, cpu)?;
-    let mut desktop = Desktop::new(dry)?;
-    let config = GestureConfig::default();
-    config.validate().map_err(anyhow::Error::msg)?;
-    let mut gestures = Gestures::new(config);
-    let mut paused = false;
-    let router = commands::LocalCommandRouter::new(&Default::default())?;
-    let mut voice = match audio::Voice::new(&dir.join("ggml-tiny.en.bin")) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            eprintln!("Voice unavailable: {e:#}");
-            None
-        }
+    let tracker = tracking::Tracker {
+        view: view.clone(),
+        path,
+        dir,
+        cpu,
+        voice,
     };
-    let start = Instant::now();
-    let stop = Arc::new(AtomicBool::new(false));
-    let quit = stop.clone();
-    ctrlc::set_handler(move || quit.store(true, Ordering::Relaxed))?;
-    let rx = camera::start(0, stop.clone())?;
-    while !stop.load(Ordering::Relaxed) {
-        let frame = match rx.recv_timeout(Duration::from_millis(350)) {
-            Ok(Ok(frame)) if frame.time.elapsed() < Duration::from_millis(350) => frame,
-            Err(RecvTimeoutError::Disconnected) => bail!("Camera thread stopped"),
-            other => {
-                if let Ok(Err(e)) = other {
-                    eprintln!("{e:#}");
-                }
-                desktop.apply(gestures.reset(), &mut paused)?;
-                if let Some(v) = &mut voice {
-                    v.update(None, 0.1, true, Instant::now());
-                }
-                continue;
-            }
-        };
-        let image = &frame.image;
-        let obs = vision.infer(image, image.width(), image.height())?;
-        let actions = gestures.update(
-            obs.hand.as_ref(),
-            frame.time.duration_since(start),
-            input::bounds(),
-            paused,
-        );
-        desktop.apply(actions, &mut paused)?;
-        if let Some(v) = &mut voice {
-            v.update(obs.mouth, 0.1, paused, frame.time);
-            while let Some(result) = v.poll() {
-                match result {
-                    Ok(text) => {
-                        if let Some(command) = router.parse(&text) {
-                            desktop.command(command, &mut paused)?;
-                            if paused {
-                                gestures.reset();
-                                v.update(None, 0.1, true, Instant::now());
-                                break;
-                            }
-                        }
-                    }
-                    Err(e) => eprintln!("Voice: {e:#}"),
-                }
-            }
-        }
-        if dry {
-            println!("{} paused={paused}", gestures.label());
-        }
-    }
-    Ok(())
+    tray::run(view, move |control, wake, stop| {
+        tracker.run(control, wake, stop)
+    })
 }
