@@ -146,8 +146,8 @@ impl Tracker {
                 }
             }
             last_frame = frame.time;
-            let image = frame.image;
-            let obs = vision.infer(&image, image.width(), image.height())?;
+            let image = &frame.image;
+            let obs = vision.infer(image, image.width(), image.height())?;
             if stop.load(Ordering::Acquire) {
                 break;
             }
@@ -194,7 +194,7 @@ impl Tracker {
             }
             self.publish(&wake, paused, &notice, || {
                 Some(Preview {
-                    rgb: image,
+                    rgb: frame.into_preview(),
                     observed: obs,
                     gesture: gestures.label(),
                     voice: if paused { "Paused" } else { state },

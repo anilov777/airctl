@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
 use nokhwa::{
-    Camera,
+    Buffer, Camera,
     pixel_format::RgbFormat,
     utils::{CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType},
 };
@@ -18,6 +18,45 @@ use std::{
 pub struct Frame {
     pub image: RgbImage,
     pub time: Instant,
+    recycle: SyncSender<RgbImage>,
+}
+
+impl Frame {
+    pub fn into_preview(mut self) -> RgbImage {
+        std::mem::take(&mut self.image)
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        // The preview keeps its own image. Return unused images without
+        // blocking on a busy or disconnected capture thread.
+        if !self.image.is_empty() {
+            let _ = self.recycle.try_send(std::mem::take(&mut self.image));
+        }
+    }
+}
+
+fn decode(buffer: &Buffer, spare: Option<RgbImage>) -> Result<RgbImage> {
+    let resolution = buffer.resolution();
+    let size = (resolution.width(), resolution.height());
+    ensure!(size.0 > 0 && size.1 > 0, "Empty camera frame");
+    if let Some(mut image) = spare
+        && image.dimensions() == size
+        && matches!(
+            buffer.source_frame_format(),
+            FrameFormat::MJPEG | FrameFormat::YUYV | FrameFormat::NV12
+        )
+    {
+        buffer.decode_image_to_buffer::<RgbFormat>(&mut image)?;
+        return Ok(image);
+    }
+    let image = buffer.decode_image::<RgbFormat>()?;
+    ensure!(
+        image.len() == size.0 as usize * size.1 as usize * 3,
+        "Wrong camera frame size"
+    );
+    Ok(image)
 }
 
 fn open(index: u32) -> Result<Camera> {
@@ -40,16 +79,18 @@ fn open(index: u32) -> Result<Camera> {
 
 fn stream(index: u32, tx: &SyncSender<Result<Frame>>, stop: &AtomicBool) -> Result<()> {
     let mut camera = open(index)?;
+    // At most one image in analysis and one waiting for it.
+    let (recycle, spares) = mpsc::sync_channel(2);
     while !stop.load(Ordering::Relaxed) {
         let buffer = camera.frame()?;
         let time = Instant::now();
-        let image = buffer.decode_image::<RgbFormat>()?;
-        ensure!(
-            image.width() > 0 && image.height() > 0,
-            "Empty camera frame"
-        );
+        let frame = Frame {
+            image: decode(&buffer, spares.try_recv().ok())?,
+            time,
+            recycle: recycle.clone(),
+        };
         // Never accumulate a backlog of movements when analysis falls behind.
-        if let Err(TrySendError::Disconnected(_)) = tx.try_send(Ok(Frame { image, time })) {
+        if let Err(TrySendError::Disconnected(_)) = tx.try_send(Ok(frame)) {
             break;
         }
     }
@@ -86,4 +127,57 @@ pub fn start(index: u32, stop: Arc<AtomicBool>) -> Result<Receiver<Result<Frame>
             }
         })?;
     Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nokhwa::utils::Resolution;
+
+    #[test]
+    fn repeated_decodes_reuse_pixels_even_when_the_format_changes() -> Result<()> {
+        let res = Resolution::new(16, 12);
+        let rgb: Vec<_> = (0..16 * 12 * 3).map(|x| (x * 17) as u8).collect();
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode(
+            &rgb,
+            16,
+            12,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        let mut image = RgbImage::new(16, 12);
+        let address = image.as_ptr();
+        for buffer in [
+            Buffer::new(res, &jpeg, FrameFormat::MJPEG),
+            Buffer::new(res, &rgb[..16 * 12 * 2], FrameFormat::YUYV),
+            Buffer::new(res, &rgb[..16 * 12 * 3 / 2], FrameFormat::NV12),
+        ] {
+            image = decode(&buffer, Some(image))?;
+            assert_eq!(image.as_ptr(), address);
+            assert_eq!(image, buffer.decode_image::<RgbFormat>()?);
+        }
+        let small = Buffer::new(Resolution::new(2, 2), &[91; 8], FrameFormat::YUYV);
+        let resized = decode(&small, Some(image))?;
+        assert_eq!(resized, small.decode_image::<RgbFormat>()?);
+        let short = Buffer::new(Resolution::new(2, 2), &[0; 4], FrameFormat::YUYV);
+        assert!(decode(&short, Some(resized)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_unused_images_return_to_the_same_camera() {
+        let (recycle, spares) = mpsc::sync_channel(1);
+        let frame = || Frame {
+            image: RgbImage::new(2, 2),
+            time: Instant::now(),
+            recycle: recycle.clone(),
+        };
+        let preview = frame().into_preview();
+        assert!(spares.try_recv().is_err());
+        drop(frame());
+        drop(frame()); // a full return queue must never block tracking
+        assert_ne!(preview.as_ptr(), spares.try_recv().unwrap().as_ptr());
+        drop(spares);
+        drop(frame()); // the camera has been disconnected
+    }
 }
