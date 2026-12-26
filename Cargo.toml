@@ -20,6 +20,8 @@ ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dy
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-native", "decoding"] }
 enigo = "0.6.1"
+cpal = "0.16"
+whisper-rs = "0.16"
 ctrlc = "3.4"
 
 [target.'cfg(windows)'.dependencies]

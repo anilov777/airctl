@@ -114,3 +114,45 @@ fn move_pointer(mouse: &mut Enigo, x: i32, y: i32) -> Result<()> {
     }
     Ok(mouse.move_mouse(x, y, Coordinate::Abs)?)
 }
+
+impl Desktop {
+    pub fn command(&mut self, command: crate::commands::Command, paused: &mut bool) -> Result<()> {
+        use crate::commands::Command::*;
+        use enigo::{Key, Keyboard};
+        if command == Pause {
+            self.release()?;
+            *paused = true;
+        }
+        if *paused {
+            return Ok(());
+        }
+        let Some(input) = &mut self.device else {
+            return Ok(());
+        };
+        let mut chord = |modifier, key| -> Result<()> {
+            input.key(modifier, Direction::Press)?;
+            let action = input.key(key, Direction::Click);
+            let release = input.key(modifier, Direction::Release);
+            action?;
+            Ok(release?)
+        };
+        #[cfg(windows)]
+        let (modifier, switch, close) = (Key::Control, Key::Alt, (Key::Alt, Key::F4));
+        #[cfg(target_os = "macos")]
+        let (modifier, switch, close) = (Key::Meta, Key::Meta, (Key::Meta, Key::Unicode('w')));
+        match command {
+            Copy => chord(modifier, Key::Unicode('c'))?,
+            Paste => chord(modifier, Key::Unicode('v'))?,
+            Undo => chord(modifier, Key::Unicode('z'))?,
+            SwitchWindow => chord(switch, Key::Tab)?,
+            CloseWindow => chord(close.0, close.1)?,
+            ScrollUp => input.scroll(-3, Axis::Vertical)?,
+            ScrollDown => input.scroll(3, Axis::Vertical)?,
+            PressEnter => input.key(Key::Return, Direction::Click)?,
+            Mute => input.key(Key::VolumeMute, Direction::Click)?,
+            Type(text) => input.text(&text)?,
+            Pause => {}
+        }
+        Ok(())
+    }
+}

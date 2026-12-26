@@ -1,5 +1,8 @@
+mod audio;
 mod camera;
+mod commands;
 mod filter;
+mod gate;
 mod gestures;
 mod input;
 mod runtime;
@@ -33,6 +36,14 @@ fn main() -> Result<()> {
     config.validate().map_err(anyhow::Error::msg)?;
     let mut gestures = Gestures::new(config);
     let mut paused = false;
+    let router = commands::LocalCommandRouter::new(&Default::default())?;
+    let mut voice = match audio::Voice::new(&dir.join("ggml-tiny.en.bin")) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("Voice unavailable: {e:#}");
+            None
+        }
+    };
     let start = Instant::now();
     let stop = Arc::new(AtomicBool::new(false));
     let quit = stop.clone();
@@ -47,6 +58,9 @@ fn main() -> Result<()> {
                     eprintln!("{e:#}");
                 }
                 desktop.apply(gestures.reset(), &mut paused)?;
+                if let Some(v) = &mut voice {
+                    v.update(None, 0.1, true, Instant::now());
+                }
                 continue;
             }
         };
@@ -59,6 +73,24 @@ fn main() -> Result<()> {
             paused,
         );
         desktop.apply(actions, &mut paused)?;
+        if let Some(v) = &mut voice {
+            v.update(obs.mouth, 0.1, paused, frame.time);
+            while let Some(result) = v.poll() {
+                match result {
+                    Ok(text) => {
+                        if let Some(command) = router.parse(&text) {
+                            desktop.command(command, &mut paused)?;
+                            if paused {
+                                gestures.reset();
+                                v.update(None, 0.1, true, Instant::now());
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => eprintln!("Voice: {e:#}"),
+                }
+            }
+        }
         if dry {
             println!("{} paused={paused}", gestures.label());
         }
