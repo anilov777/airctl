@@ -27,6 +27,10 @@ script, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\downl
 after reviewing the script. Quit from the tray. For normal use run
 `.\target\release\airctl.exe` without the preview flags.
 
+If you built airctl before this update, run
+`cargo +stable-x86_64-pc-windows-msvc clean --release -p whisper-rs-sys`
+once before rebuilding. This replaces the older, slower speech library.
+
 ## macOS (Apple silicon or Intel)
 
 Install the Xcode command line tools with `xcode-select --install`,
