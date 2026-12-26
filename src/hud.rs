@@ -25,6 +25,7 @@ pub struct Hud {
     pub view: Shared,
     pub texture: Option<TextureHandle>,
     pub last: Option<Preview>,
+    pub shown: bool,
 }
 
 const MINT: Color32 = Color32::from_rgb(75, 236, 181);
@@ -67,7 +68,11 @@ impl eframe::App for Hud {
                 view.notice.clone(),
             )
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+        // Each viewport command requests another repaint, even while hidden.
+        if self.shown != visible {
+            self.shown = visible;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+        }
         if new.is_none() && notice.starts_with("Camera unavailable") {
             self.texture = None;
             self.last = None;

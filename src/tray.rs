@@ -16,7 +16,7 @@ use tray_icon::{
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::WindowId,
 };
 
@@ -200,13 +200,17 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         if matches!(event,UserEvent::RequestRepaint{viewport_id,..} if viewport_id==tray_id()) {
             self.sync(el);
-        } else if self.started {
+        } else if self.started && self.view.lock().unwrap().visible {
             self.gui.user_event(el, event);
         }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.started {
+        if self.started && self.view.lock().unwrap().visible {
             self.gui.about_to_wait(el);
+        } else {
+            // A hidden window may never paint the last queued redraw. Wait for a
+            // tray or tracking event instead of polling for that paint forever.
+            el.set_control_flow(ControlFlow::Wait);
         }
     }
     fn exiting(&mut self, el: &ActiveEventLoop) {
@@ -261,6 +265,7 @@ pub fn run(
                 view: shared,
                 texture: None,
                 last: None,
+                shown: true,
             }))
         }),
         &event_loop,
