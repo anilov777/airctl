@@ -11,6 +11,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext};
 
 use crate::gate::{Decision, Gate};
+use crate::motion::Point;
 
 const RATE: usize = 16_000;
 const RING_SIZE: usize = RATE / 2;
@@ -112,11 +113,12 @@ impl Ring {
 
 struct Job {
     samples: Vec<f32>,
+    point: Option<Point>,
     generation: u64,
 }
 
 enum Reply {
-    Transcript(u64, Result<String>),
+    Transcript(u64, Option<Point>, Result<String>),
     DeviceError(cpal::StreamError),
 }
 
@@ -125,6 +127,7 @@ pub struct Voice {
     ring: Arc<Mutex<Ring>>,
     gate: Gate,
     clip: Vec<f32>,
+    point: Option<Point>,
     jobs: SyncSender<Job>,
     replies: Receiver<Reply>,
     generation: Arc<AtomicU64>,
@@ -157,7 +160,7 @@ impl Voice {
                         continue;
                     }
                     if reply_tx
-                        .send(Reply::Transcript(job.generation, result))
+                        .send(Reply::Transcript(job.generation, job.point, result))
                         .is_err()
                     {
                         break;
@@ -169,6 +172,7 @@ impl Voice {
             ring,
             gate: Gate::default(),
             clip: Vec::new(),
+            point: None,
             jobs: job_tx,
             replies,
             generation,
@@ -202,6 +206,17 @@ impl Voice {
                 ..
             }
         );
+        // Remember where the user pointed when they began the phrase, before
+        // waiting for the rest of the speech and its transcription.
+        let point = self.point;
+        match decision {
+            Decision::Discard | Decision::Finish { next: None } => self.point = None,
+            Decision::Finish { next: Some(_) } => self.point = crate::window::position(),
+            Decision::Buffer { .. } if self.point.is_none() => {
+                self.point = crate::window::position()
+            }
+            Decision::Buffer { .. } => {}
+        }
         let result = self
             .ring
             .lock()
@@ -211,6 +226,7 @@ impl Voice {
             Ok(Some(samples)) => {
                 let job = Job {
                     samples,
+                    point,
                     generation: self.generation.load(Ordering::Relaxed),
                 };
                 if self.jobs.try_send(job).is_err() {
@@ -225,15 +241,17 @@ impl Voice {
         listening
     }
 
-    pub fn poll(&mut self) -> Option<Result<String>> {
+    pub fn poll(&mut self) -> Option<Result<(String, Option<Point>)>> {
         if let Some(error) = self.error.take() {
             return Some(Err(error));
         }
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::DeviceError(err) => return Some(Err(anyhow!("Microphone error: {err}"))),
-                Reply::Transcript(id, result) if id == self.generation.load(Ordering::Relaxed) => {
-                    return Some(result);
+                Reply::Transcript(id, point, result)
+                    if id == self.generation.load(Ordering::Relaxed) =>
+                {
+                    return Some(result.map(|text| (text, point)));
                 }
                 _ => {}
             }

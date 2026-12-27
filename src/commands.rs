@@ -3,8 +3,21 @@ use std::future::{Future, Ready, ready};
 
 use anyhow::{Context, Result, ensure};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    SelectWindow,
+    SelectTab,
+    Minimize,
+    Restore,
+    Clear,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    Window(WindowAction),
     Copy,
     Paste,
     Undo,
@@ -21,6 +34,16 @@ pub enum Command {
 impl Command {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Window(action) => match action {
+                WindowAction::SelectWindow => "Select window",
+                WindowAction::SelectTab => "Select tab",
+                WindowAction::Minimize => "Minimize",
+                WindowAction::Restore => "Restore",
+                WindowAction::Clear => "Clear selection",
+                WindowAction::ZoomIn => "Zoom in",
+                WindowAction::ZoomOut => "Zoom out",
+                WindowAction::ZoomReset => "Reset zoom",
+            },
             Self::Copy => "Copy",
             Self::Paste => "Paste",
             Self::Undo => "Undo",
@@ -59,6 +82,42 @@ fn normalize(text: &str) -> String {
         .to_lowercase()
 }
 
+fn window_command(text: &str) -> Option<WindowAction> {
+    use WindowAction::*;
+    match text {
+        "zoom in" => return Some(ZoomIn),
+        "zoom out" => return Some(ZoomOut),
+        "reset zoom"
+        | "reset the zoom"
+        | "reset zoom level"
+        | "normal size"
+        | "restore normal size" => return Some(ZoomReset),
+        "clear selection" | "release selection" | "stop zooming" => return Some(Clear),
+        _ => {}
+    }
+    let words: Vec<_> = text.split_whitespace().collect();
+    match words.as_slice() {
+        ["select", "this" | "the", item] | ["select", "this" | "the", "whole", item] => match *item
+        {
+            "window" | "application" | "app" => Some(SelectWindow),
+            "tab" => Some(SelectTab),
+            _ => None,
+        },
+        [action, "selected", "window" | "application" | "app" | "tab"]
+        | [
+            action,
+            "the",
+            "selected",
+            "window" | "application" | "app" | "tab",
+        ] => match *action {
+            "minimize" | "minimise" => Some(Minimize),
+            "restore" => Some(Restore),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn builtin(raw: &str) -> Option<Command> {
     // Match the prefix alone so dictated punctuation, spacing and case survive.
     if let Some((prefix, rest)) = raw.trim().split_once(char::is_whitespace)
@@ -79,7 +138,7 @@ fn builtin(raw: &str) -> Option<Command> {
         "press enter" => Command::PressEnter,
         "mute" => Command::Mute,
         "pause" => Command::Pause,
-        _ => return None,
+        text => Command::Window(window_command(text)?),
     })
 }
 
@@ -117,6 +176,40 @@ impl CommandExecutor for LocalCommandRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_commands_must_be_complete_and_never_override_typing() {
+        use WindowAction::*;
+        let router = LocalCommandRouter::default();
+        for (phrase, action) in [
+            ("Select this whole application.", SelectWindow),
+            ("select this app", SelectWindow),
+            ("select this window", SelectWindow),
+            ("select this tab", SelectTab),
+            ("Minimize the selected application!", Minimize),
+            ("minimise selected window", Minimize),
+            ("Restore the selected app", Restore),
+            ("clear selection", Clear),
+            ("zoom in", ZoomIn),
+            ("zoom out", ZoomOut),
+            ("reset zoom", ZoomReset),
+            ("normal size", ZoomReset),
+        ] {
+            assert_eq!(router.parse(phrase), Some(Command::Window(action)));
+        }
+        for bad in [
+            "minimize",
+            "select all",
+            "don't minimize the selected window",
+            "zoom in twice",
+        ] {
+            assert_eq!(router.parse(bad), None);
+        }
+        assert_eq!(
+            router.parse("type select this tab"),
+            Some(Command::Type("select this tab".into()))
+        );
+    }
 
     #[test]
     fn preview_labels_never_include_dictation_or_macro_phrases() {

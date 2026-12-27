@@ -30,6 +30,7 @@ ctrlc = "3.4"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Accessibility"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [profile.release]
@@ -38,3 +39,4 @@ codegen-units = 8
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
+core-foundation = "0.10"

@@ -29,6 +29,7 @@ impl Model {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub camera: u32,
+    pub finger_steering: bool,
     pub voice: bool,
     pub voice_model: Model,
     pub mouth_threshold: f32,
@@ -40,6 +41,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             camera: 0,
+            finger_steering: true,
             voice: true,
             voice_model: Model::Tiny,
             mouth_threshold: 0.10,

@@ -17,6 +17,7 @@ impl Finger {
 }
 
 pub(super) enum Event {
+    Hold,
     Dip(Finger),
     Click(Finger),
     Cancel,
@@ -115,9 +116,10 @@ impl Taps {
                     };
                     return Some(Event::Dip(finger));
                 }
-                // Keep the start of a gradual dip across fast camera frames.
-                if stable && open && (0.035..0.075).contains(&peak) && other < 0.03 {
-                    return None;
+                // Freeze from the first small bend, before a click is certain.
+                if stable && open && (0.025..0.075).contains(&peak) && other < 0.03 {
+                    self.0 = Phase::Ready(Pose { time, ..rest });
+                    return Some(Event::Hold);
                 }
             }
             Phase::Down {

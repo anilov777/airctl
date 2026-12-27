@@ -2,6 +2,8 @@ use crate::filter::OneEuro;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[path = "gestures/steering.rs"]
+mod steering;
 #[path = "gestures/tap.rs"]
 mod tap;
 pub use tap::Finger;
@@ -122,17 +124,17 @@ struct Zoom {
     time: Duration,
 }
 
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-fn palm_size(h: &Hand) -> f32 {
+pub(crate) fn palm_size(h: &Hand) -> f32 {
     distance(h[5], h[17]).max(distance(h[0], h[9]))
 }
 
 // Require both a straight finger and a tip pointing away from the wrist.
 // Comparing lengths keeps this independent of hand rotation and handedness.
-fn extended(hand: &Hand, tip: usize) -> bool {
+pub(crate) fn extended(hand: &Hand, tip: usize) -> bool {
     let base = hand[tip - 3];
     let joint = hand[tip - 2];
     let end = hand[tip];
@@ -146,6 +148,7 @@ pub struct Gestures {
     y: OneEuro,
     mode: Mode,
     taps: tap::Taps,
+    steering: Option<steering::Steering>,
     zoom: Option<Zoom>,
     pointer: Option<[f32; 2]>,
     sample: Option<[f32; 2]>,
@@ -160,6 +163,7 @@ impl Gestures {
             y: OneEuro::new(config.min_cutoff, config.beta),
             mode: Mode::Ready,
             taps: tap::Taps::default(),
+            steering: None,
             zoom: None,
             pointer: None,
             sample: None,
@@ -186,11 +190,29 @@ impl Gestures {
         self.config.air_taps = enabled;
     }
 
+    pub fn set_steering(&mut self, enabled: bool) {
+        self.steering = enabled.then(steering::Steering::default);
+        self.reanchor();
+    }
+
+    pub fn use_pointer(&mut self, (x, y): (i32, i32), bounds: Bounds) {
+        let fraction = |p: i32, start: i32, size: i32| {
+            ((p as f32 - start as f32) / (size - 1).max(1) as f32).clamp(0., 1.)
+        };
+        self.pointer = Some([
+            fraction(x, bounds.x, bounds.width),
+            fraction(y, bounds.y, bounds.height),
+        ]);
+    }
+
     pub fn pending_tap(&self) -> Option<Finger> {
         self.taps.pending()
     }
 
     fn reanchor(&mut self) {
+        if let Some(steering) = &mut self.steering {
+            *steering = steering::Steering::default();
+        }
         self.x.reset();
         self.y.reset();
         self.sample = None;
@@ -228,12 +250,18 @@ impl Gestures {
         } else {
             [0.5; 2]
         });
-        let origin = self.pointer.unwrap_or([0.5; 2]);
-        let pointer = std::array::from_fn(|i| {
-            (origin[i] + (sample[i] - previous[i]) * sensitivity).clamp(0., 1.)
-        });
-        self.pointer = Some(pointer);
         self.sample = Some(sample);
+        self.move_by(
+            [sample[0] - previous[0], sample[1] - previous[1]],
+            sensitivity,
+            bounds,
+        )
+    }
+
+    fn move_by(&mut self, travel: [f32; 2], sensitivity: f32, bounds: Bounds) -> Action {
+        let origin = self.pointer.unwrap_or([0.5; 2]);
+        let pointer = std::array::from_fn(|i| (origin[i] + travel[i] * sensitivity).clamp(0., 1.));
+        self.pointer = Some(pointer);
         let position = |fraction: f32, origin: i32, size: i32| {
             origin.saturating_add((fraction * (size - 1) as f32).round() as i32)
         };
@@ -367,7 +395,13 @@ impl Gestures {
         let pinch = self.config.pinch * palm;
         let release = pinch * 1.45;
         // Leave room for a close two-finger pointing pose with air taps on.
-        let spread = if self.config.air_taps { 0.30 } else { 0.22 };
+        let spread = if self.steering.is_some() {
+            0.5
+        } else if self.config.air_taps {
+            0.30
+        } else {
+            0.22
+        };
         let scrolling =
             fingers == [true, true, false, false] && distance(h[8], h[12]) > palm * spread;
         if paused || bounds.width < 1 || bounds.height < 1 {
@@ -457,9 +491,12 @@ impl Gestures {
                     return Vec::new();
                 }
             }
-            Mode::Right if middle <= release => return Vec::new(),
+            Mode::Right if middle <= release && fingers[1] => return Vec::new(),
             Mode::Right | Mode::WaitForRelease | Mode::Fist(_) | Mode::HeldFist => {
-                if index <= release || middle <= release {
+                // When pointing, the folded middle finger often rests on the thumb.
+                if index <= release
+                    || (middle <= release && (fingers[1] || self.steering.is_none()))
+                {
                     self.mode = Mode::WaitForRelease;
                     self.label = "Release";
                     return Vec::new();
@@ -478,6 +515,7 @@ impl Gestures {
                 self.reanchor();
                 self.mode = Mode::Ready;
                 let (label, action) = match event {
+                    tap::Event::Hold => ("Hold still", None),
                     tap::Event::Dip(Finger::Index) => ("Lift index for left click", None),
                     tap::Event::Dip(Finger::Middle) => ("Lift middle for right click", None),
                     tap::Event::Cancel => ("Move", None),
@@ -507,6 +545,30 @@ impl Gestures {
             self.label = "Right pinch";
             return Vec::new();
         }
+        if !scrolling && let Some(steering) = &mut self.steering {
+            self.mode = Mode::Ready;
+            // A second finger parks the cursor before either fingertip dips.
+            if !fingers[0] || fingers[1] || index < release * 1.4 {
+                self.reanchor();
+                self.label = if fingers[0] && fingers[1] {
+                    "Ready to click"
+                } else {
+                    "Hold still"
+                };
+                return Vec::new();
+            }
+            let travel = steering.travel(h, now);
+            if travel == [0.; 2] {
+                self.label = if steering.ready(now) {
+                    "Resting"
+                } else {
+                    "Finding rest position"
+                };
+                return Vec::new();
+            }
+            self.label = "Steering";
+            return vec![self.move_by(travel, self.config.sensitivity, bounds)];
+        }
         if scrolling {
             let x = (h[8][0] + h[12][0]) / 2.;
             let y = (h[8][1] + h[12][1]) / 2.0;
@@ -517,6 +579,11 @@ impl Gestures {
                     let dx = (x - ax).abs();
                     let dy = (y - ay).abs();
                     if dx > dy && dx >= step * 0.5 {
+                        if self.steering.is_some() {
+                            self.mode = Mode::VSign([x, y]);
+                            self.label = "Ready to click";
+                            return Vec::new();
+                        }
                         if self.sample.is_none() && self.pointer.is_some() {
                             let tip = h[if self.config.palm_cursor { 9 } else { 8 }];
                             self.sample = Some([1. - tip[0] + x - ax, tip[1] - y + ay]);
@@ -741,6 +808,84 @@ mod tests {
             step(&mut g, &shifted(curled(2), 0., 0.09), 300, false),
             [Scroll(2)]
         );
+    }
+
+    #[test]
+    fn the_first_bend_of_a_slow_tap_cannot_move_the_target() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let h = shifted(open(), 0., -0.035);
+        let point = step(&mut g, &h, 0, false);
+        for (i, dy) in [0.011, 0.018, 0.07, 0.08, 0.025].into_iter().enumerate() {
+            let mut down = h;
+            down[8][1] += dy;
+            assert!(step(&mut g, &down, 50 * (i as u64 + 1), false).is_empty());
+        }
+        assert_eq!(step(&mut g, &h, 300, false), [LeftClick]);
+        assert_eq!(step(&mut g, &h, 350, false), point);
+    }
+
+    #[test]
+    fn steering_can_start_with_the_thumb_on_a_folded_middle_finger() {
+        let mut g = Gestures::new(GestureConfig::default());
+        g.set_steering(true);
+        g.change_mode();
+        let mut h = curled(3);
+        h[4] = h[12];
+        for t in [0, 50, 100, 150] {
+            assert!(step(&mut g, &h, t, false).is_empty());
+        }
+        h[8][0] += 0.1;
+        assert!(matches!(step(&mut g, &h, 200, false)[..], [Move(..)]));
+    }
+
+    #[test]
+    fn a_resting_arm_can_reach_every_edge_then_stop() {
+        for (dx, dy, edge) in [
+            (0.105, 0., -3840),
+            (-0.105, 0., 2559),
+            (0., -0.105, -360),
+            (0., 0.105, 1799),
+        ] {
+            let mut g = Gestures::new(GestureConfig::default());
+            g.set_steering(true);
+            g.use_pointer((-640, 720), DESKTOP);
+            let h = curled(3);
+            for ms in [0, 50, 100, 150] {
+                assert!(step(&mut g, &h, ms, false).is_empty());
+            }
+            let mut tilt = h;
+            tilt[8][0] += dx;
+            tilt[8][1] += dy;
+            let mut movement = vec![];
+            for i in 4..=30 {
+                movement = step(&mut g, &tilt, i * 50, false);
+            }
+            let [Move(x, y)] = movement[..] else {
+                panic!("did not move")
+            };
+            assert_eq!(if dx == 0. { y } else { x }, edge);
+            assert!(step(&mut g, &h, 1550, false).is_empty());
+            assert!(step(&mut g, &shifted(h, 0.1, -0.1), 1600, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn steering_parks_for_either_click_and_restarts_without_a_jump() {
+        for (tip, click) in [(8, LeftClick), (12, RightClick)] {
+            let mut g = Gestures::new(GestureConfig::default());
+            g.set_steering(true);
+            let rest = curled(3);
+            step(&mut g, &rest, 0, false);
+            let mut up = open();
+            up[8][0] += 0.03;
+            assert!(step(&mut g, &up, 50, false).is_empty());
+            let mut down = up;
+            down[tip][1] += 0.08;
+            assert!(step(&mut g, &down, 100, false).is_empty());
+            assert!(step(&mut g, &down, 150, false).is_empty());
+            assert_eq!(step(&mut g, &up, 200, false), [click]);
+            assert!(step(&mut g, &rest, 250, false).is_empty());
+        }
     }
 
     #[test]

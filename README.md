@@ -58,6 +58,22 @@ Pause blocks gestures and voice commands while the camera watches for a resume
 gesture. Quit to turn off the camera and microphone.
 
 Resize the preview by dragging a corner. **Gestures** shows a quick guide.
+
+### Steer with one finger
+
+**Finger steering** starts on. Rest your elbow and keep your hand in view.
+Hold up just your index finger, slightly bent, until **Hand action** says
+**Resting**. Tilt left or right, straighten a little to go up, or bend a
+little to go down. Hold the tilt to keep moving. Return to the resting
+position to stop. A bigger tilt moves faster.
+
+For a small button, **raise your middle finger next to your index finger**
+when the pointer reaches it. This holds the pointer in place. Dip and lift
+your index for a left click or your middle finger for a right click.
+Lower your middle finger and let your index settle before steering again.
+To set a new resting position, lower your hand out of view and bring it back.
+Turn off **Finger steering** to follow your fingertip directly.
+
 Select **Sensitivity** to pause input and adjust the controls with your mouse.
 Choose **Done** to resume. Changes last for this session. **Reset** restores
 the defaults. Reloading settings restores your configured values.
@@ -83,8 +99,8 @@ the delay from the camera and hand detection.
 
 ### How airctl chooses an action
 
-**To tap like a mouse**, aim with your index and middle fingers up and close
-together. Keep your thumb clear and palm steady. Dip one finger toward your
+**To tap like a mouse**, keep your index and middle fingers close together.
+Keep your thumb clear and palm steady. Dip one finger toward your
 palm or the camera and lift it again. The pointer holds still once airctl
 detects the dip. A green **L** marks your index finger for a left click.
 A gold **R** marks your middle finger for a right click. The click happens
@@ -99,12 +115,11 @@ whole hand with the pinch held to start a drag. A steady hold of more than
 250 ms also starts a drag. If two fingers touch the thumb at once, separate
 them before trying again.
 
-Move a V sign mostly up or down to start scrolling. Sideways movement
-before scrolling starts still moves the pointer. These checks use the
+Spread your fingers into a wide V and move up or down to scroll. These checks use the
 current gesture in memory. They do not learn a personal profile or save
 your movements. Use `--dry-run --hud` to try the gestures without sending input.
 
-**Two-hand zoom** is on by default. Focus the app you want to zoom.
+**Two-hand zoom** is on by default. Without a voice selection, focus the app you want to zoom.
 Show both hands before pinching thumb and index on each hand. Spread them
 apart to zoom in or bring them together to zoom out. Release either pinch
 to stop. This uses the active app’s Ctrl +/− shortcuts on Windows or
@@ -115,12 +130,37 @@ preview or launch with `--no-zoom` for one-hand controls only.
 
 | Action | How to do it |
 | --- | --- |
-| Move | Point your index finger. The mint skeleton controls the mouse. |
+| Move | Tilt your index finger and hold. Return it to rest to stop. |
 | Left-click | Dip and lift your index finger or briefly pinch thumb and index. |
 | Drag | Pinch thumb and index and move your whole hand. Release to drop. |
 | Right-click | Dip and lift your middle finger or briefly pinch thumb and middle. |
 | Scroll | Make a V with index and middle fingers, curl the other two and move vertically. |
 | Pause or resume | Hold a fist for 1.5 seconds, then open your hand. |
+
+### Select a window or tab by voice
+
+1. Point at the window or the tab label. Say **“select this window”**,
+   **“select this whole application”** or **“select this tab”**. Keep the
+   target visible while you speak. airctl uses the spot you pointed at when
+   you started talking. It brings the window forward when the system allows it.
+2. Wait for **Window selected** or **Tab selected**. The pointer stays still.
+   Make an L with your thumb and index finger and curl the other fingers.
+   Or frame a box with both hands, keeping both wrists in view. You can also
+   pinch with both hands and move them together or apart.
+3. **Make the box smaller to zoom in. Make it bigger to zoom out.**
+   The gold outline shows the box. Relax your hands to stop zooming.
+   You can also say **“zoom in”**, **“zoom out”** or **“normal size”**.
+   These use the app’s own zoom controls. Some apps do not support them.
+4. Say **“minimize the selected application”** to hide that window.
+   Say **“restore the selected window”** to bring it back. Selecting an
+   application picks one window. Minimizing a tab hides its whole window.
+5. Say **“clear selection”** or press **Clear selection** in the preview to
+   return to normal pointer control. Pausing and reloading also clear it.
+
+Some apps do not let airctl select their tabs. In that case select the window
+instead. airctl never clicks a guessed tab location. If you change windows or
+tabs, zoom stops until the selected target is in front again or you reselect it.
+In preview-only mode, you can practice the box without changing any window.
 
 Face the camera and speak one phrase at a time. The microphone stream is open
 while voice is enabled. Recognition needs a front-facing mouth above the opening
@@ -143,6 +183,9 @@ changes. A bad edit leaves the previous settings in use. airctl reads this
 file and never writes to it.
 
 - `camera = 0` selects the first camera. Increase it to try another.
+- `finger_steering = false` starts in direct pointing mode. The preview switch
+  lasts until you quit or reload. Choosing the palm in settings also starts
+  with finger steering off.
 - `voice = false` disables microphone capture. `mouth_threshold = 0.10` is the
   inner lip gap divided by mouth width. Raise it if listening starts too easily.
 - Under `[gestures]`, set `palm_cursor = true` to follow the middle knuckle.

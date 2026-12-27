@@ -14,12 +14,13 @@ not send them to the developer or to a speech service.
 | Microphone | When voice is enabled, the microphone stream stays open. The [mouth check](src/gate.rs) starts buffering sound in memory on a possible opening. After 150 ms facing the camera above the threshold, the phrase qualifies for recognition. Closing your mouth for 400 ms ends it. Short false starts are discarded. |
 | Speech | The [speech worker](src/audio.rs) uses a local model. A phrase is limited to 28 seconds. Audio waiting for recognition stays in a bounded queue. The worker releases its decoding state after each phrase. |
 | Words | The [command router](src/commands.rs) recognizes built-in actions and your optional macros. The preview briefly shows the action name. For typed text it shows only “Dictation”. |
+| Window selection | airctl keeps the pointer position with a spoken phrase in memory so “this” refers to where you pointed. For a selection it asks [Windows](src/window/windows.rs) or [macOS](src/window/macos.rs) which window or tab is there. It keeps a temporary reference to control that window and check which tab is active. It does not read page text, collect window titles or take screenshots. Clear the selection, pause, reload or quit to release it. |
 | Mouse and keyboard | [Desktop controls](src/input.rs) send clicks, keys and dictated text to the active application. The receiving app may save or send them. Copy and paste use system shortcuts, so clipboard history and sync settings still apply. |
 
 The mouth check looks for movement and position. It cannot verify who spoke.
 Nearby speech may be recognized while your mouth is open.
 
-- Use `--dry-run --hud` to see tracking without sending clicks or keys.
+- Use `--dry-run --hud` to see tracking without sending clicks or keys or changing windows.
   This mode still uses the camera and, by default, the microphone.
 - Add `--no-voice` to keep airctl from opening the microphone.
 - Hiding the preview leaves tracking active. Pause stops desktop input and

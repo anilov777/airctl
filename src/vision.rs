@@ -25,6 +25,8 @@ pub struct Vision {
     mesh: Session,
     pixels: Vec<f32>,
     previous: Option<[f32; 3]>,
+    framing: bool,
+    regions: [Option<Crop>; 2],
     cpu_fallback: Option<PathBuf>,
 }
 
@@ -70,6 +72,8 @@ impl Vision {
             mesh: load("face_landmarks_detector.onnx")?,
             pixels: vec![0.; 256 * 256 * 3],
             previous: None,
+            framing: false,
+            regions: [None; 2],
             cpu_fallback: device.map(|_| dir.to_owned()),
         })
     }
@@ -92,12 +96,31 @@ impl Vision {
         }
     }
 
+    pub fn set_framing(&mut self, enabled: bool) {
+        if self.framing != enabled {
+            self.regions = [None; 2];
+            self.previous = None;
+            self.framing = enabled;
+        }
+    }
+
     fn observe(&mut self, frame: &Frame<'_>) -> Result<Observation> {
-        let palms = detect(&mut self.palm, frame, &mut self.pixels, Detector::Palm)?;
+        let detector = if self.framing {
+            Detector::Box
+        } else {
+            Detector::Palm
+        };
+        let palms = detect(&mut self.palm, frame, &mut self.pixels, detector)?;
         let mut result = Observation::default();
-        for palm in palms.into_iter().flatten() {
+        // While the pointer is parked, try the previous hand regions first.
+        // Every result still needs fresh points from the current image.
+        let confidence = if self.framing { 0.68 } else { 0.75 };
+        for palm in self.regions.into_iter().chain(palms).flatten() {
+            if result.other_hand.is_some() {
+                break;
+            }
             let out = frame.run(&mut self.hand, &mut self.pixels, palm, 224, false)?;
-            if output(&out, "Identity_1", 1)?[0] >= 0.75 {
+            if output(&out, "Identity_1", 1)?[0] >= confidence {
                 let xyz = output(&out, "Identity", 63)?;
                 if !xyz.iter().all(|n| n.is_finite()) {
                     continue;
@@ -110,12 +133,23 @@ impl Vision {
                         xyz[3 * i + 2] * palm.side / (224. * frame.w as f32),
                     ]
                 });
+                if let Some(first) = &result.hand {
+                    use crate::gestures::distance;
+                    let size = distance(first[0], first[9]).max(distance(hand[0], hand[9]));
+                    if distance(first[9], hand[9]) < size * 0.72 {
+                        continue;
+                    }
+                }
                 if result.hand.is_none() {
                     result.hand = Some(hand);
                 } else {
                     result.other_hand = Some(hand);
                 }
             }
+        }
+        if self.framing {
+            self.regions =
+                [result.hand, result.other_hand].map(|h| h.and_then(|hand| frame.follow(&hand)));
         }
         result.choose_primary(self.previous);
         self.previous = result.hand.map(|h| h[9]);
@@ -186,6 +220,7 @@ fn output<'a>(outputs: &'a SessionOutputs<'_>, name: &str, len: usize) -> Result
 #[derive(Clone, Copy)]
 enum Detector {
     Palm,
+    Box,
     Face,
 }
 
@@ -212,7 +247,7 @@ fn detect(
     detector: Detector,
 ) -> Result<[Option<Crop>; 2]> {
     let (size, count, stride, boxes, scores, limit) = match detector {
-        Detector::Palm => (192, 2016, 18, "Identity", "Identity_1", 2),
+        Detector::Palm | Detector::Box => (192, 2016, 18, "Identity", "Identity_1", 2),
         Detector::Face => (128, 896, 16, "regressors", "classificators", 1),
     };
     let full = frame.square();
@@ -230,7 +265,13 @@ fn detect(
     let mut first: Option<([f32; 2], f32)> = None;
     for region in regions.iter_mut().take(limit) {
         let mut selected = None;
-        let mut best = 0.4055; // sigmoid(logit) > 60%
+        // A partly hidden palm is enough to suggest where to search for
+        // a box. Keep the stricter threshold for cursor and mouth control.
+        let mut best = if matches!(detector, Detector::Box) {
+            -1.4
+        } else {
+            0.4055
+        };
         for (i, (&score, b)) in scores.iter().zip(boxes.chunks_exact(stride)).enumerate() {
             if !score.is_finite() || score <= best || !b.iter().all(|n| n.is_finite()) {
                 continue;
@@ -250,7 +291,7 @@ fn detect(
             }
             let (dx, dy, zoom, shift) = match detector {
                 // Orient the wrist-to-middle-finger axis vertically.
-                Detector::Palm => (b[5] - b[9], b[8] - b[4], 2.6, -0.5),
+                Detector::Palm | Detector::Box => (b[5] - b[9], b[8] - b[4], 2.6, -0.5),
                 Detector::Face => (b[6] - b[4], b[7] - b[5], 1.5, 0.),
             };
             let len = dx.hypot(dy);
@@ -306,6 +347,35 @@ impl<'a> Frame<'a> {
             "Invalid RGB frame"
         );
         Ok(Self { rgb, w, h })
+    }
+
+    fn follow(&self, hand: &Hand) -> Option<Crop> {
+        let points = hand.map(|p| [p[0] * self.w as f32, p[1] * self.h as f32]);
+        let dx = points[9][0] - points[0][0];
+        let dy = points[9][1] - points[0][1];
+        let length = dx.hypot(dy);
+        if !length.is_finite() || length < 4. {
+            return None;
+        }
+        let (sin, cos) = (dx / length, -dy / length);
+        let mut low = [f32::MAX; 2];
+        let mut high = [f32::MIN; 2];
+        for [x, y] in points {
+            let p = [x * cos + y * sin, y * cos - x * sin];
+            for i in 0..2 {
+                low[i] = low[i].min(p[i]);
+                high[i] = high[i].max(p[i]);
+            }
+        }
+        let side = (high[0] - low[0]).max(high[1] - low[1]) * 1.8;
+        let x = (low[0] + high[0]) * 0.5;
+        let y = (low[1] + high[1]) * 0.5;
+        Some(Crop {
+            center: [x * cos - y * sin, x * sin + y * cos],
+            side,
+            cos,
+            sin,
+        })
     }
 
     fn square(&self) -> Crop {
@@ -370,6 +440,20 @@ impl<'a> Frame<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hand_search_follows_rotation_and_rejects_a_collapsed_palm() {
+        let frame = Frame::new(&[0; 100 * 80 * 3], 100, 80).unwrap();
+        let mut hand = [[0.5, 0.5, 0.]; 21];
+        assert!(frame.follow(&hand).is_none());
+        hand[0][0] = 0.3;
+        hand[9][0] = 0.7;
+        let next = frame.follow(&hand).unwrap();
+        assert_eq!(next.center, [50., 40.]);
+        assert!(next.project(0., -0.25)[0] > 50.);
+        hand[9][1] = f32::NAN;
+        assert!(frame.follow(&hand).is_none());
+    }
 
     #[test]
     fn detector_anchors_switch_grids_and_end_inside_the_image() {

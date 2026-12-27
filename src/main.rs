@@ -5,6 +5,7 @@ mod camera;
 mod commands;
 mod config;
 mod filter;
+mod framing;
 mod gate;
 mod gestures;
 mod hud;
@@ -14,6 +15,7 @@ mod runtime;
 mod tracking;
 mod tray;
 mod vision;
+mod window;
 
 use anyhow::Result;
 use std::sync::{Arc, Mutex};

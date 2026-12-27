@@ -1,7 +1,8 @@
 use crate::{
-    commands::Command,
+    commands::{Command, WindowAction},
     gestures::{Action, Bounds},
-    motion::{Pointer, TICK},
+    motion::{Point, Pointer, TICK},
+    window::{Selection, Status},
 };
 use anyhow::Result;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Mouse, Settings};
@@ -13,6 +14,7 @@ use std::{
 enum Event {
     Frame(Vec<Action>, u8),
     Voice(Command),
+    Window(WindowAction, Option<Point>, SyncSender<Status>),
     Release,
 }
 
@@ -81,10 +83,17 @@ impl Desktop {
         }
         Ok(())
     }
+
+    pub fn window(&self, action: WindowAction, point: Option<Point>) -> Result<Status> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.send(Event::Window(action, point, tx))?;
+        Ok(rx.recv()?)
+    }
 }
 
 impl Output {
     fn run(&mut self, rx: Receiver<Event>) -> Result<()> {
+        let mut selection = Selection::default();
         loop {
             let event = if self.pointer.moving() {
                 match rx.recv_timeout(TICK) {
@@ -107,6 +116,16 @@ impl Output {
             match event {
                 Event::Frame(actions, smoothing) => self.apply(actions, smoothing)?,
                 Event::Voice(command) => self.command(command)?,
+                Event::Window(action, point, reply) => {
+                    self.release()?;
+                    let status = selection.apply(action, point, self.device.is_none());
+                    if matches!(status, Status::Window | Status::Tab)
+                        && let Some(mouse) = &mut self.device
+                    {
+                        zoom(mouse, action)?;
+                    }
+                    let _ = reply.send(status);
+                }
                 Event::Release => self.release()?,
             }
         }
@@ -138,23 +157,8 @@ impl Output {
                 }
                 Action::RightClick => mouse.button(Button::Right, Direction::Click)?,
                 Action::Scroll(n) => mouse.scroll(n, Axis::Vertical)?,
-                Action::ZoomIn | Action::ZoomOut => {
-                    use enigo::{Key, Keyboard};
-                    #[cfg(windows)]
-                    let (modifier, plus, minus) = (Key::Control, Key::OEMPlus, Key::OEMMinus);
-                    #[cfg(target_os = "macos")]
-                    let (modifier, plus, minus) = (Key::Meta, Key::Unicode('='), Key::Unicode('-'));
-                    let key = if action == Action::ZoomIn {
-                        plus
-                    } else {
-                        minus
-                    };
-                    mouse.key(modifier, Direction::Press)?;
-                    let result = mouse.key(key, Direction::Click);
-                    let release = mouse.key(modifier, Direction::Release);
-                    result?;
-                    release?;
-                }
+                Action::ZoomIn => zoom(mouse, WindowAction::ZoomIn)?,
+                Action::ZoomOut => zoom(mouse, WindowAction::ZoomOut)?,
                 Action::TogglePause | Action::Move(..) => unreachable!(),
             }
         }
@@ -171,6 +175,25 @@ impl Output {
         }
         Ok(())
     }
+}
+
+fn zoom(mouse: &mut Enigo, action: WindowAction) -> Result<()> {
+    use enigo::{Key, Keyboard};
+    #[cfg(windows)]
+    let (modifier, plus, minus) = (Key::Control, Key::OEMPlus, Key::OEMMinus);
+    #[cfg(target_os = "macos")]
+    let (modifier, plus, minus) = (Key::Meta, Key::Unicode('='), Key::Unicode('-'));
+    let key = match action {
+        WindowAction::ZoomIn => plus,
+        WindowAction::ZoomOut => minus,
+        WindowAction::ZoomReset => Key::Unicode('0'),
+        _ => return Ok(()),
+    };
+    mouse.key(modifier, Direction::Press)?;
+    let result = mouse.key(key, Direction::Click);
+    let release = mouse.key(modifier, Direction::Release);
+    result?;
+    Ok(release?)
 }
 
 impl Drop for Output {
@@ -299,7 +322,7 @@ impl Output {
             PressEnter => input.key(Key::Return, Direction::Click)?,
             Mute => input.key(Key::VolumeMute, Direction::Click)?,
             Type(text) => input.text(&text)?,
-            Pause => {}
+            Pause | Window(_) => {}
         }
         Ok(())
     }

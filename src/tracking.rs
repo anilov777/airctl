@@ -1,12 +1,15 @@
 use crate::{
     audio::Voice,
     camera,
+    commands::{Command, WindowAction},
     config::{self, Config},
-    gestures::Gestures,
+    framing::Framing,
+    gestures::{Action, Gestures},
     hud::{Preview, Shared},
     input::{self, Desktop},
     tray::{Control, Wake},
     vision::Vision,
+    window::{self, Status},
 };
 use anyhow::{Result, bail};
 use std::{
@@ -98,10 +101,14 @@ impl Tracker {
         mut desktop: Desktop,
     ) -> Result<()> {
         let (mut config, mut router) = config::load(&self.path)?;
-        self.view.lock().unwrap().controls = config.gestures;
+        self.view.lock().unwrap().configure(&config);
         let mut vision = Vision::new(&self.dir, self.cpu)?;
         let mut gestures = Gestures::new(config.gestures);
         let mut two_hands = false;
+        let mut steering = false;
+        let mut parked = true;
+        let mut selected = Status::Off;
+        let mut framing = Framing::default();
         let mut paused = false;
         let mut notice = String::new();
         let mut voice = self.microphone(&config, &mut notice);
@@ -114,6 +121,8 @@ impl Tracker {
             let capture = rx.recv_timeout(Duration::from_millis(50));
             for event in control.try_iter() {
                 last = None;
+                selected = desktop.window(WindowAction::Clear, None)?;
+                framing = Framing::default();
                 desktop.apply(gestures.reset(), &mut paused)?;
                 if let Some(v) = &mut voice {
                     v.update(None, config.mouth_threshold, true, Instant::now());
@@ -129,7 +138,7 @@ impl Tracker {
                             config = next;
                             router = actions;
                             gestures.reconfigure(config.gestures);
-                            self.view.lock().unwrap().controls = config.gestures;
+                            self.view.lock().unwrap().configure(&config);
                             notice.clear();
                             drop(voice.take());
                             voice = self.microphone(&config, &mut notice);
@@ -161,6 +170,7 @@ impl Tracker {
             }
             last_frame = frame.time;
             let image = &frame.image;
+            vision.set_framing(selected.framing() && !paused);
             let obs = vision.infer(image, image.width(), image.height())?;
             if stop.load(Ordering::Acquire) {
                 break;
@@ -172,25 +182,82 @@ impl Tracker {
                 }
                 continue;
             }
-            let (split, controls, adjusting) = {
-                let view = self.view.lock().unwrap();
-                (view.two_hands, view.controls, view.adjusting)
+            let (split, controls, adjusting, steer, clear) = {
+                let mut view = self.view.lock().unwrap();
+                (
+                    view.two_hands,
+                    view.controls,
+                    view.adjusting,
+                    view.finger_steering,
+                    std::mem::take(&mut view.clear_selection),
+                )
             };
             gestures.set_sensitivity(controls.sensitivity);
             gestures.set_air_taps(controls.air_taps);
             desktop.smoothing = controls.smoothing;
-            if split != two_hands {
+            if clear {
+                selected = desktop.window(WindowAction::Clear, None)?;
+            }
+            if clear || split != two_hands || steer != steering {
                 desktop.apply(gestures.change_mode(), &mut paused)?;
                 two_hands = split;
+                steering = steer;
+                gestures.set_steering(steering);
+                framing = Framing::default();
+                parked = true;
             }
             let time = frame.time.duration_since(start);
+            let bounds = input::bounds();
+            if obs.hand.is_some()
+                && steering
+                && parked
+                && !paused
+                && !adjusting
+                && !selected.framing()
+                && let Some(point) = window::position()
+            {
+                gestures.use_pointer(point, bounds);
+            }
+            let mut box_label = None;
+            if !selected.framing() || paused || adjusting {
+                framing = Framing::default();
+            }
             let actions = if adjusting {
                 gestures.change_mode()
+            } else if selected.framing() && !paused {
+                let other = if two_hands {
+                    obs.other_hand.as_ref()
+                } else {
+                    None
+                };
+                let step = framing.update(obs.hand.as_ref(), other, time);
+                if let Some(op) = step {
+                    selected = desktop.window(op, None)?;
+                }
+                if framing.corners().is_some() {
+                    box_label = Some(match step {
+                        Some(WindowAction::ZoomIn) => "Zoom in",
+                        Some(WindowAction::ZoomOut) => "Zoom out",
+                        _ => "Box ready",
+                    });
+                    gestures.change_mode()
+                } else {
+                    box_label = Some("Show a box");
+                    // Keep fist pause available while the pointer is parked.
+                    gestures.update(obs.hand.as_ref(), time, bounds, true)
+                }
             } else if two_hands && let (Some(a), Some(b)) = (&obs.hand, &obs.other_hand) {
-                gestures.pair(a, b, time, paused, input::bounds())
+                let mut pair = gestures.pair(a, b, time, paused, bounds);
+                if selected != Status::Off {
+                    // A failed or minimized selection cannot redirect a zoom
+                    // shortcut to another app, or turn two pinches into a click.
+                    pair.retain(|a| !matches!(a, Action::ZoomIn | Action::ZoomOut));
+                }
+                pair
             } else {
-                gestures.update(obs.hand.as_ref(), time, input::bounds(), paused)
+                gestures.update(obs.hand.as_ref(), time, bounds, paused)
             };
+            parked = !actions.iter().any(|a| matches!(a, Action::Move(..)));
             desktop.apply(actions, &mut paused)?;
             let mut state = "Off";
             if let Some(v) = &mut voice {
@@ -209,11 +276,18 @@ impl Tracker {
                 };
                 while let Some(result) = v.poll() {
                     match result {
-                        Ok(text) => {
+                        Ok((text, point)) => {
                             if let Some(command) = router.parse(&text) {
                                 last = Some((command.label(), Instant::now()));
                                 drop(text);
-                                desktop.command(command, &mut paused)?;
+                                if let Command::Window(op) = command {
+                                    desktop.apply(gestures.change_mode(), &mut paused)?;
+                                    selected = desktop.window(op, point)?;
+                                    framing = Framing::default();
+                                    parked = true;
+                                } else {
+                                    desktop.command(command, &mut paused)?;
+                                }
                                 if paused {
                                     gestures.reset();
                                     v.update(None, config.mouth_threshold, true, Instant::now());
@@ -225,6 +299,10 @@ impl Tracker {
                     }
                 }
             }
+            if paused && selected != Status::Off {
+                selected = desktop.window(WindowAction::Clear, None)?;
+                framing = Framing::default();
+            }
             if last.is_some_and(|(_, when)| when.elapsed() >= Duration::from_secs(3)) {
                 last = None;
             }
@@ -233,10 +311,12 @@ impl Tracker {
                     rgb: frame.into_preview(),
                     observed: obs,
                     pending_tap: gestures.pending_tap(),
+                    selected,
+                    corners: framing.corners(),
                     gesture: if adjusting {
                         "Adjusting"
                     } else {
-                        gestures.label()
+                        box_label.unwrap_or_else(|| gestures.label())
                     },
                     voice: if paused || adjusting { "Paused" } else { state },
                     last: last.map_or("None", |(label, _)| label),
