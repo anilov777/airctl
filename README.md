@@ -57,6 +57,19 @@ output. `--hud` opens the preview at launch. `--no-voice` skips the microphone.
 Pause blocks gestures and voice commands while the camera watches for a resume
 gesture. Quit to turn off the camera and microphone.
 
+Resize the preview by dragging a corner. **Gestures** shows a quick guide.
+The FPS counter measures new preview frames displayed each second. A 500 Hz
+monitor can refresh much faster than a webcam delivers new hand positions.
+airctl looks for faster supported camera modes and smooths cursor travel
+between observations for up to 20 milliseconds. It never predicts motion
+past the last measured point.
+
+**Two hands** is optional and lasts until you switch it off or quit. In the
+mirrored preview, point with the hand on the right (mint) and use the hand
+on the left (gold) for the gestures below. Keep both hands visible and
+apart. Losing a hand or bringing them too close cancels a pending click
+and releases a drag. Use the tray to resume if you cannot show both hands.
+
 | Action | How to do it |
 | --- | --- |
 | Move | Point your index finger. The mint skeleton controls the mouse. |

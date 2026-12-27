@@ -1,10 +1,49 @@
 use crate::gestures::{Action, Bounds};
 use anyhow::Result;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Mouse, Settings};
+use std::time::{Duration, Instant};
+
+type Point = (i32, i32);
+
+struct Motion {
+    from: Point,
+    to: Point,
+    start: Instant,
+    duration: Duration,
+}
+
+impl Motion {
+    fn at(&self, now: Instant) -> Point {
+        let t =
+            (now.duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64()).min(1.);
+        let mix = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * t).round() as i32;
+        (mix(self.from.0, self.to.0), mix(self.from.1, self.to.1))
+    }
+}
+
+#[test]
+fn motion_stays_between_observed_points_and_stops_at_the_target() {
+    let start = Instant::now();
+    let m = Motion {
+        from: (-100, 200),
+        to: (100, 0),
+        start,
+        duration: Duration::from_millis(20),
+    };
+    for i in 0..=10 {
+        assert_eq!(
+            m.at(start + Duration::from_millis(i * 2)),
+            (-100 + 20 * i as i32, 200 - 20 * i as i32)
+        );
+    }
+    assert_eq!(m.at(start + Duration::from_secs(1)), m.to);
+}
 
 pub struct Desktop {
     device: Option<Enigo>,
     held: bool,
+    position: Option<(Point, Instant)>,
+    motion: Option<Motion>,
 }
 
 impl Desktop {
@@ -17,10 +56,16 @@ impl Desktop {
         Ok(Self {
             device,
             held: false,
+            position: None,
+            motion: None,
         })
     }
 
     pub fn apply(&mut self, actions: Vec<Action>, paused: &mut bool) -> Result<()> {
+        if !actions.iter().any(|a| matches!(a, Action::Move(..))) {
+            self.position = None;
+            self.motion = None;
+        }
         for action in actions {
             if action == Action::TogglePause {
                 self.release()?;
@@ -33,7 +78,27 @@ impl Desktop {
             match action {
                 Action::LeftUp => self.release()?,
                 _ if *paused => continue,
-                Action::Move(x, y) => move_pointer(mouse, x, y)?,
+                Action::Move(x, y) => {
+                    let now = Instant::now();
+                    let to = (x, y);
+                    if let Some((from, previous)) = self.position
+                        && from != to
+                        && now.duration_since(previous) < Duration::from_millis(100)
+                    {
+                        let duration = (now.duration_since(previous) / 2)
+                            .clamp(Duration::from_millis(2), Duration::from_millis(20));
+                        self.motion = Some(Motion {
+                            from,
+                            to,
+                            start: now,
+                            duration,
+                        });
+                    } else {
+                        self.motion = None;
+                        move_pointer(mouse, x, y)?;
+                    }
+                    self.position = Some((to, now));
+                }
                 Action::LeftClick => mouse.button(Button::Left, Direction::Click)?,
                 Action::LeftDown => {
                     mouse.button(Button::Left, Direction::Press)?;
@@ -47,7 +112,24 @@ impl Desktop {
         Ok(())
     }
 
+    pub fn moving(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    pub fn advance(&mut self, finish: bool) -> Result<()> {
+        if let (Some(m), Some(mouse)) = (&self.motion, &mut self.device) {
+            let (x, y) = if finish { m.to } else { m.at(Instant::now()) };
+            move_pointer(mouse, x, y)?;
+            if (x, y) == m.to {
+                self.motion = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn release(&mut self) -> Result<()> {
+        self.motion = None;
+        self.position = None;
         if self.held
             && let Some(mouse) = &mut self.device
         {

@@ -167,6 +167,42 @@ impl Gestures {
         let Some(h) = hand else {
             return self.reset();
         };
+        self.control(h, h, now, bounds, paused)
+    }
+
+    pub fn pair(
+        &mut self,
+        aim: Option<&Hand>,
+        action: Option<&Hand>,
+        now: Duration,
+        bounds: Bounds,
+        paused: bool,
+    ) -> Vec<Action> {
+        if let (Some(aim), Some(action)) = (aim, action)
+            && action[9][0] - aim[9][0] > 0.08
+            && aim.iter().flatten().all(|p| p.is_finite())
+        {
+            return self.control(action, aim, now, bounds, paused);
+        }
+        let release = self.reset();
+        self.label = "Separate both hands";
+        release
+    }
+
+    pub fn change_mode(&mut self) -> Vec<Action> {
+        let release = self.reset();
+        self.mode = Mode::WaitForRelease;
+        release
+    }
+
+    fn control(
+        &mut self,
+        h: &Hand,
+        aim: &Hand,
+        now: Duration,
+        bounds: Bounds,
+        paused: bool,
+    ) -> Vec<Action> {
         let palm = distance(h[5], h[17]).max(distance(h[0], h[9]));
         if !h.iter().flatten().all(|v| v.is_finite()) || !palm.is_finite() || palm < 0.01 {
             return self.reset();
@@ -228,11 +264,11 @@ impl Gestures {
                 if now.saturating_sub(start) > Duration::from_millis(250) {
                     self.mode = Mode::Dragging;
                     self.label = "Drag";
-                    return vec![Action::LeftDown, self.cursor(h, now, bounds)];
+                    return vec![Action::LeftDown, self.cursor(aim, now, bounds)];
                 }
                 return Vec::new();
             }
-            Mode::Dragging => return vec![self.cursor(h, now, bounds)],
+            Mode::Dragging => return vec![self.cursor(aim, now, bounds)],
             Mode::Right if middle <= release => return Vec::new(),
             Mode::Right | Mode::WaitForRelease | Mode::Fist(_) | Mode::HeldFist => {
                 if index <= release || middle <= release {
@@ -272,7 +308,7 @@ impl Gestures {
         }
         self.label = "Move";
         self.mode = Mode::Ready;
-        vec![self.cursor(h, now, bounds)]
+        vec![self.cursor(aim, now, bounds)]
     }
 }
 
@@ -315,6 +351,29 @@ mod tests {
 
     fn step(g: &mut Gestures, h: &Hand, ms: u64, paused: bool) -> Vec<Action> {
         g.update(Some(h), Duration::from_millis(ms), DESKTOP, paused)
+    }
+
+    #[test]
+    fn separate_hands_aim_and_drag_and_loss_releases_once() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let mut aim = open();
+        for p in &mut aim {
+            p[0] -= 0.25;
+        }
+        let action = open();
+        let pinch = pinch(8);
+        let pair = |g: &mut Gestures, h: Option<&Hand>, ms| {
+            g.pair(Some(&aim), h, Duration::from_millis(ms), DESKTOP, false)
+        };
+        let target = step(&mut Gestures::new(GestureConfig::default()), &aim, 0, false)[0];
+        assert_eq!(pair(&mut g, Some(&action), 0), [target]);
+        assert!(pair(&mut g, Some(&pinch), 50).is_empty());
+        assert_eq!(pair(&mut g, Some(&action), 120), [LeftClick]);
+        assert!(pair(&mut g, Some(&pinch), 200).is_empty());
+        assert_eq!(pair(&mut g, Some(&pinch), 500), [LeftDown, target]);
+        assert_eq!(pair(&mut g, None, 530), [LeftUp]);
+        assert!(pair(&mut g, Some(&pinch), 550).is_empty());
+        assert!(pair(&mut g, Some(&aim), 580).is_empty());
     }
 
     #[test]

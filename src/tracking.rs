@@ -90,6 +90,7 @@ impl Tracker {
         let mut vision = Vision::new(&self.dir, self.cpu)?;
         let mut desktop = Desktop::new(self.view.lock().unwrap().dry_run)?;
         let mut gestures = Gestures::new(config.gestures);
+        let mut two_hands = false;
         let mut paused = false;
         let mut notice = String::new();
         let mut voice = self.microphone(&config, &mut notice);
@@ -99,7 +100,30 @@ impl Tracker {
         let mut accept_after = start;
         let mut rx = camera::start(config.camera, stop.clone())?;
         while !stop.load(Ordering::Acquire) {
-            let capture = rx.recv_timeout(Duration::from_millis(50));
+            // Use the gap between camera frames for short, bounded pointer steps.
+            let capture = loop {
+                if !desktop.moving() {
+                    break rx.recv_timeout(Duration::from_millis(50));
+                }
+                if stop.load(Ordering::Acquire) {
+                    return desktop.release();
+                }
+                match rx.try_recv() {
+                    Ok(next) => {
+                        if next.is_ok() {
+                            desktop.advance(true)?;
+                        }
+                        break Ok(next);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break Err(RecvTimeoutError::Disconnected);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        std::thread::sleep(Duration::from_millis(2));
+                        desktop.advance(false)?;
+                    }
+                }
+            };
             for event in control.try_iter() {
                 last = None;
                 desktop.apply(gestures.reset(), &mut paused)?;
@@ -148,7 +172,7 @@ impl Tracker {
             }
             last_frame = frame.time;
             let image = &frame.image;
-            let obs = vision.infer(image, image.width(), image.height())?;
+            let mut obs = vision.infer(image, image.width(), image.height())?;
             if stop.load(Ordering::Acquire) {
                 break;
             }
@@ -159,12 +183,28 @@ impl Tracker {
                 }
                 continue;
             }
-            let actions = gestures.update(
-                obs.hand.as_ref(),
-                frame.time.duration_since(start),
-                input::bounds(),
-                paused,
-            );
+            let split = self.view.lock().unwrap().two_hands;
+            if split != two_hands {
+                desktop.apply(gestures.change_mode(), &mut paused)?;
+                two_hands = split;
+            }
+            let time = frame.time.duration_since(start);
+            let actions = if two_hands {
+                if let (Some(a), Some(b)) = (&obs.hand, &obs.other_hand)
+                    && a[9][0] > b[9][0]
+                {
+                    std::mem::swap(&mut obs.hand, &mut obs.other_hand);
+                }
+                gestures.pair(
+                    obs.hand.as_ref(),
+                    obs.other_hand.as_ref(),
+                    time,
+                    input::bounds(),
+                    paused,
+                )
+            } else {
+                gestures.update(obs.hand.as_ref(), time, input::bounds(), paused)
+            };
             desktop.apply(actions, &mut paused)?;
             let mut state = "Off";
             if let Some(v) = &mut voice {

@@ -63,18 +63,46 @@ fn open(index: u32) -> Result<Camera> {
     let formats = [FrameFormat::MJPEG, FrameFormat::YUYV, FrameFormat::NV12];
     let choices = formats
         .into_iter()
-        .map(|format| RequestedFormatType::Closest(CameraFormat::new_from(640, 480, format, 30)))
+        .map(|format| RequestedFormatType::Closest(CameraFormat::new_from(640, 480, format, 120)))
         .chain([RequestedFormatType::None]);
     for request in choices {
         if let Ok(mut camera) = Camera::new(
             CameraIndex::Index(index),
             RequestedFormat::new::<RgbFormat>(request),
-        ) && camera.open_stream().is_ok()
-        {
-            return Ok(camera);
+        ) {
+            let initial = camera.camera_format();
+            let exact = |mode| RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(mode));
+            if let Ok(modes) = camera.compatible_camera_formats()
+                && let Some(best) = faster_mode(&modes, initial)
+                && camera.set_camera_requset(exact(best)).is_ok()
+            {
+                if camera.open_stream().is_ok() {
+                    return Ok(camera);
+                }
+                let _ = camera.set_camera_requset(exact(initial));
+            }
+            if camera.open_stream().is_ok() {
+                return Ok(camera);
+            }
         }
     }
     anyhow::bail!("Cannot open camera {index}. Check its permissions or close other camera apps.")
+}
+
+fn faster_mode(modes: &[CameraFormat], current: CameraFormat) -> Option<CameraFormat> {
+    modes
+        .iter()
+        .copied()
+        .filter(|m| {
+            matches!(
+                m.format(),
+                FrameFormat::MJPEG | FrameFormat::YUYV | FrameFormat::NV12
+            ) && (640..=1280).contains(&m.width())
+                && (480..=720).contains(&m.height())
+                && m.frame_rate() > current.frame_rate().max(30)
+                && m.frame_rate() <= 240
+        })
+        .max_by_key(|m| (m.frame_rate(), std::cmp::Reverse(m.width() * m.height())))
 }
 
 fn stream(index: u32, tx: &SyncSender<Result<Frame>>, stop: &AtomicBool) -> Result<()> {
@@ -133,6 +161,16 @@ pub fn start(index: u32, stop: Arc<AtomicBool>) -> Result<Receiver<Result<Frame>
 mod tests {
     use super::*;
     use nokhwa::utils::Resolution;
+
+    #[test]
+    fn prefers_fast_tracking_modes_without_dropping_to_tiny_frames() {
+        let mode = |w, h, fps| CameraFormat::new_from(w, h, FrameFormat::MJPEG, fps);
+        let normal = mode(640, 480, 30);
+        let fast = mode(640, 480, 120);
+        let modes = [normal, mode(320, 240, 240), mode(1280, 720, 60), fast];
+        assert_eq!(faster_mode(&modes, normal), Some(fast));
+        assert_eq!(faster_mode(&modes, fast), None);
+    }
 
     #[test]
     fn repeated_decodes_reuse_pixels_even_when_the_format_changes() -> Result<()> {

@@ -17,6 +17,7 @@ pub struct View {
     pub visible: bool,
     pub paused: bool,
     pub dry_run: bool,
+    pub two_hands: bool,
 }
 
 pub type Shared = Arc<Mutex<View>>;
@@ -26,6 +27,41 @@ pub struct Hud {
     pub texture: Option<TextureHandle>,
     pub last: Option<Preview>,
     pub shown: bool,
+    pub rate: Rate,
+    pub guide: bool,
+}
+
+#[derive(Default)]
+pub struct Rate {
+    start: Option<std::time::Instant>,
+    count: u32,
+    fps: Option<f32>,
+}
+
+impl Rate {
+    fn frame(&mut self, now: std::time::Instant) {
+        let Some(start) = self.start else {
+            self.start = Some(now);
+            return;
+        };
+        self.count += 1;
+        let elapsed = now.duration_since(start).as_secs_f32();
+        if elapsed >= 1. {
+            self.fps = Some(self.count as f32 / elapsed);
+            self.start = Some(now);
+            self.count = 0;
+        }
+    }
+}
+
+#[test]
+fn rate_counts_new_frames_only() {
+    let mut rate = Rate::default();
+    let start = std::time::Instant::now();
+    for n in 0..=20 {
+        rate.frame(start + std::time::Duration::from_millis(50 * n));
+    }
+    assert_eq!(rate.fps, Some(20.));
 }
 
 const MINT: Color32 = Color32::from_rgb(75, 236, 181);
@@ -77,16 +113,16 @@ impl eframe::App for Hud {
             self.shown = visible;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
         }
-        if new.is_none() && notice.starts_with("Camera unavailable") {
+        if !visible || (new.is_none() && notice.starts_with("Camera unavailable")) {
+            self.rate = Rate::default();
             self.texture = None;
             self.last = None;
         }
         if !visible {
-            self.texture = None;
-            self.last = None;
             return;
         }
         if let Some(frame) = new {
+            self.rate.frame(std::time::Instant::now());
             let size = [frame.rgb.width() as usize, frame.rgb.height() as usize];
             let pixels = egui::ColorImage::from_rgb(size, &frame.rgb);
             if let Some(tex) = &mut self.texture {
@@ -103,8 +139,14 @@ impl eframe::App for Hud {
                     .fill(Color32::from_rgb(15, 21, 30)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.heading(RichText::new("airctl").strong().color(Color32::WHITE));
+                    if let Some(fps) = self.rate.fps {
+                        ui.monospace(format!("{fps:.0} FPS"));
+                    }
+                    ui.toggle_value(&mut self.guide,"Gestures");
+                    let mut view = self.view.lock().unwrap();
+                    ui.toggle_value(&mut view.two_hands,"Two hands");
                     let status = if paused {
                         "PAUSED"
                     } else if dry_run {
@@ -118,6 +160,13 @@ impl eframe::App for Hud {
                         MINT
                     }));
                 });
+                if self.view.lock().unwrap().two_hands {
+                    ui.label("Right side (mint) aims. Left side (gold) gestures. Keep both hands apart.");
+                }
+                if self.guide {
+                    ui.label("Point to move  •  Pinch thumb and index to click  •  Hold for 250 ms and move to drag");
+                    ui.label("Thumb and middle to right-click  •  Move a V sign up or down to scroll  •  Hold a fist for 1.5 s to pause or resume");
+                }
                 if !notice.is_empty() {
                     ui.colored_label(GOLD, notice);
                 }

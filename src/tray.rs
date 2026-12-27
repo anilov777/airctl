@@ -251,7 +251,7 @@ pub fn run(
     let options = eframe::NativeOptions {
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([530., 486.])
+            .with_inner_size([920., 810.])
             .with_min_inner_size([360., 300.])
             .with_always_on_top()
             .with_active(false),
@@ -267,6 +267,8 @@ pub fn run(
                 texture: None,
                 last: None,
                 shown: true,
+                rate: Default::default(),
+                guide: false,
             }))
         }),
         &event_loop,
