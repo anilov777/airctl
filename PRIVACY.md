@@ -10,6 +10,7 @@ not send them to the developer or to a speech service.
 | Input | What happens |
 | --- | --- |
 | Camera | The [camera](src/camera.rs) and [vision code](src/vision.rs) use recent frames in memory to locate hands and measure mouth opening. The preview shows the live image when you open it. |
+| Gestures | The [gesture rules](src/gestures.rs) compare finger positions, palm movement and elapsed time in memory to distinguish actions like clicking and dragging. They do not train a model or create a personal movement history. |
 | Microphone | When voice is enabled, the microphone stream stays open. The [mouth check](src/gate.rs) starts buffering sound in memory on a possible opening. After 150 ms facing the camera above the threshold, the phrase qualifies for recognition. Closing your mouth for 400 ms ends it. Short false starts are discarded. |
 | Speech | The [speech worker](src/audio.rs) uses a local model. A phrase is limited to 28 seconds. Audio waiting for recognition stays in a bounded queue. The worker releases its decoding state after each phrase. |
 | Words | The [command router](src/commands.rs) recognizes built-in actions and your optional macros. The preview briefly shows the action name. For typed text it shows only “Dictation”. |

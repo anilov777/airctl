@@ -74,21 +74,36 @@ airctl looks for faster supported camera modes and smooths cursor travel
 between observations for up to 6 milliseconds. It never predicts motion
 past the last measured point.
 
-Enable **Two-hand zoom** in the preview, then focus the app you want to zoom.
+### How airctl chooses an action
+
+airctl compares the positions of your fingertips and palm across recent frames.
+Pointing responds immediately. A pinch must appear in at least two frames,
+so very quick taps can be missed. Watch **Hand action** in the preview.
+When it says **Release to click**, open your fingers to click or move your
+whole hand with the pinch held to start a drag. A steady hold of more than
+250 ms also starts a drag. If two fingers touch the thumb at once, separate
+them before trying again.
+
+Move a V sign mostly up or down to start scrolling. Sideways movement
+before scrolling starts still moves the pointer. These checks use the
+current gesture in memory. They do not learn a personal profile or save
+your movements. Use `--dry-run --hud` to try the gestures without sending input.
+
+**Two-hand zoom** is on by default. Focus the app you want to zoom.
 Show both hands before pinching thumb and index on each hand. Spread them
 apart to zoom in or bring them together to zoom out. Release either pinch
 to stop. This uses the active app’s Ctrl +/− shortcuts on Windows or
 Command +/− on macOS. Apps without these shortcuts may behave differently.
 An open second hand lets you keep pointing. Both pinches together take
-over for zoom. Open your hands to resume. The toggle resets on quit.
-Launch with `--zoom` to start with two-hand zoom enabled.
+over for zoom. Open your hands to resume. Turn off **Two-hand zoom** in the
+preview or launch with `--no-zoom` for one-hand controls only.
 
 | Action | How to do it |
 | --- | --- |
 | Move | Point your index finger. The mint skeleton controls the mouse. |
-| Click | Briefly pinch thumb and index, then release. |
-| Drag | Hold that pinch for over a quarter second. Move and release to drop. |
-| Right-click | Pinch thumb and middle finger. |
+| Click | Pinch thumb and index briefly, then release in place. |
+| Drag | Pinch thumb and index and move your whole hand. Release to drop. |
+| Right-click | Keep the thumb and middle finger together briefly. |
 | Scroll | Make a V with index and middle fingers, curl the other two and move vertically. |
 | Pause or resume | Hold a fist for 1.5 seconds, then open your hand. |
 

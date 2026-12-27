@@ -148,7 +148,8 @@ impl eframe::App for Hud {
                     }
                     ui.toggle_value(&mut self.guide, "Gestures");
                     let mut view = self.view.lock().unwrap();
-                    ui.toggle_value(&mut view.two_hands, "Two-hand zoom");
+                    ui.toggle_value(&mut view.two_hands, "Two-hand zoom")
+                        .on_hover_text("Automatically detect two pinches moving apart or together");
                     ui.toggle_value(&mut view.adjusting, "Sensitivity");
                     let status = if view.adjusting {
                         "ADJUSTING"
@@ -187,8 +188,8 @@ impl eframe::App for Hud {
                     ui.label("Pinch thumb and index on both hands. Spread to zoom in, bring together to zoom out. Release to stop.");
                 }
                 if self.guide {
-                    ui.label("Point to move  •  Pinch thumb and index to click  •  Hold for 250 ms and move to drag");
-                    ui.label("Thumb and middle to right-click  •  Move a V sign up or down to scroll  •  Hold a fist for 1.5 s to pause or resume");
+                    ui.label("Point to move  •  Pinch and release to click  •  Pinch and move your hand to drag");
+                    ui.label("Hold thumb and middle together briefly to right-click  •  Move a V vertically to scroll  •  Hold a fist for 1.5 s to pause or resume");
                 }
                 if !notice.is_empty() {
                     ui.colored_label(GOLD, notice);
@@ -220,7 +221,7 @@ impl eframe::App for Hud {
                 }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    ui.label("Gesture");
+                    ui.label("Hand action");
                     ui.colored_label(MINT, frame.gesture);
                     ui.add_space(14.);
                     ui.label("Voice");
