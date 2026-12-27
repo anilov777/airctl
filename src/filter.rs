@@ -38,7 +38,10 @@ impl OneEuro {
             }
             let speed = (value - previous) / dt;
             self.speed += alpha(1.0, dt) * (speed - self.speed);
-            let cutoff = self.min_cutoff + self.beta * self.speed.abs();
+            // Small tremors stay filtered. A growing gap means the finger is
+            // deliberately moving, even before the speed estimate catches up.
+            let gap = ((value - self.output).abs() - 0.006).max(0.);
+            let cutoff = self.min_cutoff + self.beta * (self.speed.abs() + 55. * gap);
             self.output += alpha(cutoff, dt) * (value - self.output);
         } else {
             self.output = value;
@@ -67,6 +70,19 @@ mod tests {
         }
         assert!(smooth < raw / 25.0);
         assert!(filter.sample(0.95, Duration::from_millis(33 * 91)) > 0.86);
+    }
+
+    #[test]
+    fn slow_camera_sweep_stays_within_half_a_frame_on_average() {
+        let mut f = OneEuro::new(1.1, 12.);
+        let mut error = 0.;
+        for i in 0..40 {
+            let x = 0.5 + i as f32 * 0.01;
+            let y = f.sample(x, Duration::from_millis(i * 50));
+            assert!(y <= x);
+            error += x - y;
+        }
+        assert!(error / 39. < 0.005);
     }
 
     #[test]

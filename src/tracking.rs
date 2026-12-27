@@ -87,6 +87,7 @@ impl Tracker {
 
     pub fn run(self, control: Receiver<Control>, wake: Wake, stop: Arc<AtomicBool>) -> Result<()> {
         let (mut config, mut router) = config::load(&self.path)?;
+        self.view.lock().unwrap().sensitivity = config.gestures.sensitivity;
         let mut vision = Vision::new(&self.dir, self.cpu)?;
         let mut desktop = Desktop::new(self.view.lock().unwrap().dry_run)?;
         let mut gestures = Gestures::new(config.gestures);
@@ -141,6 +142,7 @@ impl Tracker {
                             config = next;
                             router = actions;
                             gestures.reconfigure(config.gestures);
+                            self.view.lock().unwrap().sensitivity = config.gestures.sensitivity;
                             notice.clear();
                             drop(voice.take());
                             voice = self.microphone(&config, &mut notice);
@@ -183,21 +185,32 @@ impl Tracker {
                 }
                 continue;
             }
-            let split = self.view.lock().unwrap().two_hands;
+            let (split, sensitivity, adjusting) = {
+                let view = self.view.lock().unwrap();
+                (view.two_hands, view.sensitivity, view.adjusting)
+            };
+            gestures.set_sensitivity(sensitivity);
             if split != two_hands {
                 desktop.apply(gestures.change_mode(), &mut paused)?;
                 two_hands = split;
             }
             let time = frame.time.duration_since(start);
-            let actions = if two_hands && let (Some(a), Some(b)) = (&obs.hand, &obs.other_hand) {
-                gestures.pair(a, b, time, paused)
+            let actions = if adjusting {
+                gestures.change_mode()
+            } else if two_hands && let (Some(a), Some(b)) = (&obs.hand, &obs.other_hand) {
+                gestures.pair(a, b, time, paused, input::bounds())
             } else {
                 gestures.update(obs.hand.as_ref(), time, input::bounds(), paused)
             };
             desktop.apply(actions, &mut paused)?;
             let mut state = "Off";
             if let Some(v) = &mut voice {
-                let open = v.update(obs.mouth, config.mouth_threshold, paused, frame.time);
+                let open = v.update(
+                    obs.mouth,
+                    config.mouth_threshold,
+                    paused || adjusting,
+                    frame.time,
+                );
                 state = if open {
                     "Listening"
                 } else if matches!(obs.mouth, Some((_, true))) {
@@ -230,8 +243,12 @@ impl Tracker {
                 Some(Preview {
                     rgb: frame.into_preview(),
                     observed: obs,
-                    gesture: gestures.label(),
-                    voice: if paused { "Paused" } else { state },
+                    gesture: if adjusting {
+                        "Adjusting"
+                    } else {
+                        gestures.label()
+                    },
+                    voice: if paused || adjusting { "Paused" } else { state },
                     last: last.map_or("None", |(label, _)| label),
                 })
             });

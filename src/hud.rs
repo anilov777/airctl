@@ -18,6 +18,8 @@ pub struct View {
     pub paused: bool,
     pub dry_run: bool,
     pub two_hands: bool,
+    pub sensitivity: f32,
+    pub adjusting: bool,
 }
 
 pub type Shared = Arc<Mutex<View>>;
@@ -144,10 +146,13 @@ impl eframe::App for Hud {
                     if let Some(fps) = self.rate.fps {
                         ui.monospace(format!("{fps:.0} FPS"));
                     }
-                    ui.toggle_value(&mut self.guide,"Gestures");
+                    ui.toggle_value(&mut self.guide, "Gestures");
                     let mut view = self.view.lock().unwrap();
-                    ui.toggle_value(&mut view.two_hands,"Two-hand zoom");
-                    let status = if paused {
+                    ui.toggle_value(&mut view.two_hands, "Two-hand zoom");
+                    ui.toggle_value(&mut view.adjusting, "Sensitivity");
+                    let status = if view.adjusting {
+                        "ADJUSTING"
+                    } else if paused {
                         "PAUSED"
                     } else if dry_run {
                         "PREVIEW ONLY"
@@ -160,6 +165,24 @@ impl eframe::App for Hud {
                         MINT
                     }));
                 });
+                {
+                    let mut view = self.view.lock().unwrap();
+                    if view.adjusting {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Slow");
+                            ui.add(egui::Slider::new(&mut view.sensitivity, 0.1..=5.0)
+                                .step_by(0.05).fixed_decimals(2).suffix("×"));
+                            ui.label("Fast");
+                            if ui.button("Reset").clicked() {
+                                view.sensitivity = crate::gestures::GestureConfig::default().sensitivity;
+                            }
+                            if ui.button("Done").clicked() {
+                                view.adjusting = false;
+                            }
+                        });
+                        ui.label("Controls paused while adjusting. Choose Done to try the new speed.");
+                    }
+                }
                 if self.view.lock().unwrap().two_hands {
                     ui.label("Pinch thumb and index on both hands. Spread to zoom in, bring together to zoom out. Release to stop.");
                 }
@@ -190,6 +213,10 @@ impl eframe::App for Hud {
                 }
                 if let Some(hand) = &frame.observed.hand {
                     skeleton(ui, rect, hand, MINT);
+                    let tip = hand[8];
+                    ui.painter_at(rect).circle_stroke(
+                        pos2(rect.right()-rect.width()*tip[0],rect.top()+rect.height()*tip[1]),
+                        10., (2., Color32::WHITE));
                 }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {

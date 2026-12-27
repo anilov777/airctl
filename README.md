@@ -58,10 +58,20 @@ Pause blocks gestures and voice commands while the camera watches for a resume
 gesture. Quit to turn off the camera and microphone.
 
 Resize the preview by dragging a corner. **Gestures** shows a quick guide.
+Select **Sensitivity** to pause input and adjust the slider with your mouse.
+Choose **Done** to resume. Start at 1.00× for precision or 2.00× to cover
+more screen with smaller movements. **Reset** restores 1.45×. The slider
+applies for this session. Reloading settings restores your configured value.
+
+The white ring marks your index fingertip. To reposition your hand without
+moving the cursor, lower it out of frame and bring it back with fingers open.
+When you finish scrolling or zooming, the next pointing position picks up
+where the cursor stopped.
+
 The FPS counter measures new preview frames displayed each second. A 500 Hz
 monitor can refresh much faster than a webcam delivers new hand positions.
 airctl looks for faster supported camera modes and smooths cursor travel
-between observations for up to 20 milliseconds. It never predicts motion
+between observations for up to 6 milliseconds. It never predicts motion
 past the last measured point.
 
 Enable **Two-hand zoom** in the preview, then focus the app you want to zoom.
@@ -69,8 +79,8 @@ Show both hands before pinching thumb and index on each hand. Spread them
 apart to zoom in or bring them together to zoom out. Release either pinch
 to stop. This uses the active app’s Ctrl +/− shortcuts on Windows or
 Command +/− on macOS. Apps without these shortcuts may behave differently.
-With both hands visible, mouse gestures are suspended. Lower one hand
-and open the other to resume normal controls. The toggle resets on quit.
+An open second hand lets you keep pointing. Both pinches together take
+over for zoom. Open your hands to resume. The toggle resets on quit.
 Launch with `--zoom` to start with two-hand zoom enabled.
 
 | Action | How to do it |

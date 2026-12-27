@@ -107,6 +107,7 @@ impl App {
         view.visible = visible;
         if !visible {
             view.frame = None;
+            view.adjusting = false;
         }
         drop(view);
         // Don't allocate an OpenGL window until the first preview request.

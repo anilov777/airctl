@@ -86,7 +86,9 @@ impl Desktop {
                         && now.duration_since(previous) < Duration::from_millis(100)
                     {
                         let duration = (now.duration_since(previous) / 2)
-                            .clamp(Duration::from_millis(2), Duration::from_millis(20));
+                            .clamp(Duration::from_millis(2), Duration::from_millis(6));
+                        let from = (from.0.midpoint(x), from.1.midpoint(y));
+                        move_pointer(mouse, from.0, from.1)?;
                         self.motion = Some(Motion {
                             from,
                             to,
