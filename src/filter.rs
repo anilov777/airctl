@@ -7,6 +7,8 @@ pub struct OneEuro {
     beta: f32,
     last: Option<(Duration, f32)>,
     speed: f32,
+    path_speed: f32,
+    last_step: f32,
     output: f32,
 }
 
@@ -22,6 +24,8 @@ impl OneEuro {
             beta,
             last: None,
             speed: 0.0,
+            path_speed: 0.0,
+            last_step: 0.0,
             output: 0.0,
         }
     }
@@ -36,16 +40,36 @@ impl OneEuro {
             if dt == 0.0 {
                 return self.output;
             }
-            let speed = (value - previous) / dt;
-            self.speed += alpha(1.0, dt) * (speed - self.speed);
+            let step = value - previous;
+            let speed = step / dt;
+            let weight = alpha(1.0, dt);
+            self.speed += weight * (speed - self.speed);
+            self.path_speed += weight * (speed.abs() - self.path_speed);
             // Small tremors stay filtered. A growing gap means the finger is
             // deliberately moving, even before the speed estimate catches up.
-            let gap = ((value - self.output).abs() - 0.006).max(0.);
-            let cutoff = self.min_cutoff + self.beta * (self.speed.abs() + 55. * gap);
+            let error = (value - self.output).abs();
+            let gap = (error - 0.006).max(0.);
+            // Reversals cancel out in speed but add up in path_speed. Only
+            // loosen the filter when most of the travel is in one direction.
+            let travel = if self.last_step * step > 0.
+                && self.speed.abs() > 0.7 * self.path_speed
+                && (0.003..0.12).contains(&dt)
+            {
+                step.abs()
+                    .min(self.last_step.abs())
+                    .min((error - 0.003).max(0.))
+            } else {
+                0.
+            };
+            let cutoff = self.min_cutoff
+                + self.beta * (self.speed.abs() + 55. * gap + 0.9 * (travel / dt).min(0.25) / dt);
             self.output += alpha(cutoff, dt) * (value - self.output);
+            self.last_step = step;
         } else {
             self.output = value;
             self.speed = 0.0;
+            self.path_speed = 0.0;
+            self.last_step = 0.;
         }
         self.last = Some((now, value));
         self.output
@@ -83,6 +107,28 @@ mod tests {
             error += x - y;
         }
         assert!(error / 39. < 0.005);
+    }
+
+    #[test]
+    fn slow_aiming_catches_up_without_amplifying_irregular_noise() {
+        let mut filter = OneEuro::new(1.1, 12.);
+        let mut seed = 1234u32;
+        let mut variance = 0.;
+        for i in 0..1000 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let x = 0.5 + 0.016 * (seed as f32 / u32::MAX as f32 - 0.5);
+            let y = filter.sample(x, Duration::from_millis(i * 16));
+            variance += (y - 0.5).powi(2);
+        }
+        assert!((variance / 1000.).sqrt() < 0.002);
+        filter.reset();
+        let mut lag = 0.;
+        for i in 0..40 {
+            let x = 0.5 + i as f32 * 0.0027;
+            let y = filter.sample(x, Duration::from_millis(i * 50));
+            lag += x - y;
+        }
+        assert!(lag / 39. < 0.002);
     }
 
     #[test]

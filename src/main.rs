@@ -9,6 +9,7 @@ mod gate;
 mod gestures;
 mod hud;
 mod input;
+mod motion;
 mod runtime;
 mod tracking;
 mod tray;

@@ -1,75 +1,129 @@
-use crate::gestures::{Action, Bounds};
+use crate::{
+    commands::Command,
+    gestures::{Action, Bounds},
+    motion::{Pointer, TICK},
+};
 use anyhow::Result;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Mouse, Settings};
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    time::Instant,
+};
 
-type Point = (i32, i32);
-
-struct Motion {
-    from: Point,
-    to: Point,
-    start: Instant,
-    duration: Duration,
-}
-
-impl Motion {
-    fn at(&self, now: Instant) -> Point {
-        let t =
-            (now.duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64()).min(1.);
-        let mix = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * t).round() as i32;
-        (mix(self.from.0, self.to.0), mix(self.from.1, self.to.1))
-    }
-}
-
-#[test]
-fn motion_stays_between_observed_points_and_stops_at_the_target() {
-    let start = Instant::now();
-    let m = Motion {
-        from: (-100, 200),
-        to: (100, 0),
-        start,
-        duration: Duration::from_millis(20),
-    };
-    for i in 0..=10 {
-        assert_eq!(
-            m.at(start + Duration::from_millis(i * 2)),
-            (-100 + 20 * i as i32, 200 - 20 * i as i32)
-        );
-    }
-    assert_eq!(m.at(start + Duration::from_secs(1)), m.to);
+enum Event {
+    Frame(Vec<Action>, u8),
+    Voice(Command),
+    Release,
 }
 
 pub struct Desktop {
+    tx: SyncSender<Event>,
+    pub smoothing: u8,
+}
+
+struct Output {
     device: Option<Enigo>,
     held: bool,
-    position: Option<(Point, Instant)>,
-    motion: Option<Motion>,
+    pointer: Pointer,
 }
 
 impl Desktop {
-    pub fn new(dry_run: bool) -> Result<Self> {
+    /// The input thread keeps moving while the camera and models are busy.
+    /// A rendezvous channel preserves button order without queuing old frames.
+    pub fn run(dry_run: bool, track: impl FnOnce(Self) -> Result<()>) -> Result<()> {
         let device = if dry_run {
             None
         } else {
             Some(Enigo::new(&Settings::default())?)
         };
-        Ok(Self {
+        let mut output = Output {
             device,
             held: false,
-            position: None,
-            motion: None,
+            pointer: Pointer::default(),
+        };
+        let (tx, rx) = mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("pointer".into())
+                .spawn_scoped(scope, move || output.run(rx))?;
+            let result = track(Self { tx, smoothing: 0 });
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("Pointer thread stopped"))??;
+            result
         })
     }
 
+    fn send(&self, event: Event) -> Result<()> {
+        self.tx
+            .send(event)
+            .map_err(|_| anyhow::anyhow!("Pointer thread stopped"))
+    }
+
     pub fn apply(&mut self, actions: Vec<Action>, paused: &mut bool) -> Result<()> {
+        if actions.contains(&Action::TogglePause) {
+            *paused = !*paused;
+            return self.send(Event::Release);
+        }
+        if *paused {
+            return self.send(Event::Release);
+        }
+        self.send(Event::Frame(actions, self.smoothing))
+    }
+
+    pub fn command(&self, command: Command, paused: &mut bool) -> Result<()> {
+        if command == Command::Pause {
+            *paused = true;
+            return self.send(Event::Release);
+        }
+        if !*paused {
+            self.send(Event::Voice(command))?;
+        }
+        Ok(())
+    }
+}
+
+impl Output {
+    fn run(&mut self, rx: Receiver<Event>) -> Result<()> {
+        loop {
+            let event = if self.pointer.moving() {
+                match rx.recv_timeout(TICK) {
+                    Ok(event) => event,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some((x, y)) = self.pointer.step(Instant::now())
+                            && let Some(mouse) = &mut self.device
+                        {
+                            move_pointer(mouse, x, y)?;
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else if let Ok(event) = rx.recv() {
+                event
+            } else {
+                break;
+            };
+            match event {
+                Event::Frame(actions, smoothing) => self.apply(actions, smoothing)?,
+                Event::Voice(command) => self.command(command)?,
+                Event::Release => self.release()?,
+            }
+        }
+        self.release()
+    }
+
+    fn apply(&mut self, actions: Vec<Action>, smoothing: u8) -> Result<()> {
         if !actions.iter().any(|a| matches!(a, Action::Move(..))) {
-            self.position = None;
-            self.motion = None;
+            self.pointer = Pointer::default();
         }
         for action in actions {
-            if action == Action::TogglePause {
-                self.release()?;
-                *paused = !*paused;
+            if let Action::Move(x, y) = action {
+                if let Some((x, y)) = self.pointer.target((x, y), Instant::now(), smoothing)
+                    && let Some(mouse) = &mut self.device
+                {
+                    move_pointer(mouse, x, y)?;
+                }
                 continue;
             }
             let Some(mouse) = &mut self.device else {
@@ -77,30 +131,6 @@ impl Desktop {
             };
             match action {
                 Action::LeftUp => self.release()?,
-                _ if *paused => continue,
-                Action::Move(x, y) => {
-                    let now = Instant::now();
-                    let to = (x, y);
-                    if let Some((from, previous)) = self.position
-                        && from != to
-                        && now.duration_since(previous) < Duration::from_millis(100)
-                    {
-                        let duration = (now.duration_since(previous) / 2)
-                            .clamp(Duration::from_millis(2), Duration::from_millis(6));
-                        let from = (from.0.midpoint(x), from.1.midpoint(y));
-                        move_pointer(mouse, from.0, from.1)?;
-                        self.motion = Some(Motion {
-                            from,
-                            to,
-                            start: now,
-                            duration,
-                        });
-                    } else {
-                        self.motion = None;
-                        move_pointer(mouse, x, y)?;
-                    }
-                    self.position = Some((to, now));
-                }
                 Action::LeftClick => mouse.button(Button::Left, Direction::Click)?,
                 Action::LeftDown => {
                     mouse.button(Button::Left, Direction::Press)?;
@@ -125,30 +155,14 @@ impl Desktop {
                     result?;
                     release?;
                 }
-                Action::TogglePause => unreachable!(),
+                Action::TogglePause | Action::Move(..) => unreachable!(),
             }
         }
         Ok(())
     }
 
-    pub fn moving(&self) -> bool {
-        self.motion.is_some()
-    }
-
-    pub fn advance(&mut self, finish: bool) -> Result<()> {
-        if let (Some(m), Some(mouse)) = (&self.motion, &mut self.device) {
-            let (x, y) = if finish { m.to } else { m.at(Instant::now()) };
-            move_pointer(mouse, x, y)?;
-            if (x, y) == m.to {
-                self.motion = None;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn release(&mut self) -> Result<()> {
-        self.motion = None;
-        self.position = None;
+    fn release(&mut self) -> Result<()> {
+        self.pointer = Pointer::default();
         if self.held
             && let Some(mouse) = &mut self.device
         {
@@ -159,10 +173,50 @@ impl Desktop {
     }
 }
 
-impl Drop for Desktop {
+impl Drop for Output {
     fn drop(&mut self) {
         let _ = self.release();
     }
+}
+
+#[test]
+fn stopping_or_clicking_during_motion_cancels_remaining_steps() -> Result<()> {
+    let mut output = Output {
+        device: None,
+        held: false,
+        pointer: Pointer::default(),
+    };
+    for action in [
+        vec![],
+        vec![Action::LeftClick],
+        vec![Action::RightClick],
+        vec![Action::LeftUp],
+    ] {
+        let start = Instant::now();
+        output.pointer.target((50, 50), start, 70);
+        output.pointer.target((90, 30), start + TICK * 25, 70);
+        assert!(output.pointer.moving());
+        output.apply(action, 70)?;
+        assert!(!output.pointer.moving());
+    }
+    Ok(())
+}
+
+#[test]
+fn input_thread_handles_pause_and_exits_on_tracking_error() {
+    let result = Desktop::run(true, |mut desktop| {
+        desktop.smoothing = 70;
+        let mut paused = false;
+        desktop.apply(vec![Action::Move(10, 10)], &mut paused)?;
+        desktop.apply(vec![Action::TogglePause], &mut paused)?;
+        assert!(paused);
+        desktop.apply(vec![Action::TogglePause], &mut paused)?;
+        assert!(!paused);
+        desktop.command(Command::Pause, &mut paused)?;
+        assert!(paused);
+        anyhow::bail!("camera disconnected")
+    });
+    assert_eq!(result.unwrap_err().to_string(), "camera disconnected");
 }
 
 #[cfg(windows)]
@@ -216,17 +270,10 @@ fn move_pointer(mouse: &mut Enigo, x: i32, y: i32) -> Result<()> {
     Ok(mouse.move_mouse(x, y, Coordinate::Abs)?)
 }
 
-impl Desktop {
-    pub fn command(&mut self, command: crate::commands::Command, paused: &mut bool) -> Result<()> {
+impl Output {
+    fn command(&mut self, command: Command) -> Result<()> {
         use crate::commands::Command::*;
         use enigo::{Key, Keyboard};
-        if command == Pause {
-            self.release()?;
-            *paused = true;
-        }
-        if *paused {
-            return Ok(());
-        }
         let Some(input) = &mut self.device else {
             return Ok(());
         };

@@ -113,6 +113,8 @@ mod tests {
             "garbage",
             "mouth_threshold=nan",
             "[gestures]\npinch=-1",
+            "[gestures]\nsmoothing=101",
+            "[gestures]\nair_taps=1",
             "voiec=false",
             "[macros]\nx='launch'",
             "[macros]\n'private phrase'='private invalid action'",

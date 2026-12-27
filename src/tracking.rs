@@ -86,10 +86,20 @@ impl Tracker {
     }
 
     pub fn run(self, control: Receiver<Control>, wake: Wake, stop: Arc<AtomicBool>) -> Result<()> {
+        let dry_run = self.view.lock().unwrap().dry_run;
+        Desktop::run(dry_run, |desktop| self.track(control, wake, stop, desktop))
+    }
+
+    fn track(
+        self,
+        control: Receiver<Control>,
+        wake: Wake,
+        stop: Arc<AtomicBool>,
+        mut desktop: Desktop,
+    ) -> Result<()> {
         let (mut config, mut router) = config::load(&self.path)?;
-        self.view.lock().unwrap().sensitivity = config.gestures.sensitivity;
+        self.view.lock().unwrap().controls = config.gestures;
         let mut vision = Vision::new(&self.dir, self.cpu)?;
-        let mut desktop = Desktop::new(self.view.lock().unwrap().dry_run)?;
         let mut gestures = Gestures::new(config.gestures);
         let mut two_hands = false;
         let mut paused = false;
@@ -101,30 +111,7 @@ impl Tracker {
         let mut accept_after = start;
         let mut rx = camera::start(config.camera, stop.clone())?;
         while !stop.load(Ordering::Acquire) {
-            // Use the gap between camera frames for short, bounded pointer steps.
-            let capture = loop {
-                if !desktop.moving() {
-                    break rx.recv_timeout(Duration::from_millis(50));
-                }
-                if stop.load(Ordering::Acquire) {
-                    return desktop.release();
-                }
-                match rx.try_recv() {
-                    Ok(next) => {
-                        if next.is_ok() {
-                            desktop.advance(true)?;
-                        }
-                        break Ok(next);
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        break Err(RecvTimeoutError::Disconnected);
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        std::thread::sleep(Duration::from_millis(2));
-                        desktop.advance(false)?;
-                    }
-                }
-            };
+            let capture = rx.recv_timeout(Duration::from_millis(50));
             for event in control.try_iter() {
                 last = None;
                 desktop.apply(gestures.reset(), &mut paused)?;
@@ -142,7 +129,7 @@ impl Tracker {
                             config = next;
                             router = actions;
                             gestures.reconfigure(config.gestures);
-                            self.view.lock().unwrap().sensitivity = config.gestures.sensitivity;
+                            self.view.lock().unwrap().controls = config.gestures;
                             notice.clear();
                             drop(voice.take());
                             voice = self.microphone(&config, &mut notice);
@@ -185,11 +172,13 @@ impl Tracker {
                 }
                 continue;
             }
-            let (split, sensitivity, adjusting) = {
+            let (split, controls, adjusting) = {
                 let view = self.view.lock().unwrap();
-                (view.two_hands, view.sensitivity, view.adjusting)
+                (view.two_hands, view.controls, view.adjusting)
             };
-            gestures.set_sensitivity(sensitivity);
+            gestures.set_sensitivity(controls.sensitivity);
+            gestures.set_air_taps(controls.air_taps);
+            desktop.smoothing = controls.smoothing;
             if split != two_hands {
                 desktop.apply(gestures.change_mode(), &mut paused)?;
                 two_hands = split;
@@ -243,6 +232,7 @@ impl Tracker {
                 Some(Preview {
                     rgb: frame.into_preview(),
                     observed: obs,
+                    pending_tap: gestures.pending_tap(),
                     gesture: if adjusting {
                         "Adjusting"
                     } else {
@@ -253,6 +243,6 @@ impl Tracker {
                 })
             });
         }
-        desktop.release()
+        Ok(())
     }
 }

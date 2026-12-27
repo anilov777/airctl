@@ -58,10 +58,16 @@ Pause blocks gestures and voice commands while the camera watches for a resume
 gesture. Quit to turn off the camera and microphone.
 
 Resize the preview by dragging a corner. **Gestures** shows a quick guide.
-Select **Sensitivity** to pause input and adjust the slider with your mouse.
-Choose **Done** to resume. Start at 1.00× for precision or 2.00× to cover
-more screen with smaller movements. **Reset** restores 1.45×. The slider
-applies for this session. Reloading settings restores your configured value.
+Select **Sensitivity** to pause input and adjust the controls with your mouse.
+Choose **Done** to resume. Changes last for this session. **Reset** restores
+the defaults. Reloading settings restores your configured values.
+
+- **Speed** controls distance. Try 1.00× for precision or 2.00× to cover
+  more screen with smaller movements. The default is 1.45×.
+- **Direct to Smooth** controls how the pointer moves between camera frames.
+  Start at 70%. Move toward Direct for a quicker response or toward Smooth
+  for smaller steps. At 0% the pointer moves as soon as each position arrives.
+- **Air taps** lets you click without a pinch. Turn it off to use pinches only.
 
 The white ring marks your index fingertip. To reposition your hand without
 moving the cursor, lower it out of frame and bring it back with fingers open.
@@ -70,14 +76,23 @@ where the cursor stopped.
 
 The FPS counter measures new preview frames displayed each second. A 500 Hz
 monitor can refresh much faster than a webcam delivers new hand positions.
-airctl looks for faster supported camera modes and smooths cursor travel
-between observations for up to 6 milliseconds. It never predicts motion
-past the last measured point.
+airctl looks for faster supported camera modes. It moves the pointer in small
+steps while it analyzes the next frame and catches up faster during quick
+sweeps. It stops at the measured target. A faster display cannot remove
+the delay from the camera and hand detection.
 
 ### How airctl chooses an action
 
-airctl compares the positions of your fingertips and palm across recent frames.
-Pointing responds immediately. A pinch must appear in at least two frames,
+**To tap like a mouse**, aim with your index and middle fingers up and close
+together. Keep your thumb clear and palm steady. Dip one finger toward your
+palm or the camera and lift it again. The pointer holds still once airctl
+detects the dip. A green **L** marks your index finger for a left click.
+A gold **R** marks your middle finger for a right click. The click happens
+on lift. A dip must last at least two camera frames and come back up within
+about a third of a second. Moving both fingers or losing sight of your hand
+cancels the tap. Try a slightly longer dip if the camera misses very fast taps.
+
+**Pinches** still work with air taps on. A pinch must appear in at least two frames,
 so very quick taps can be missed. Watch **Hand action** in the preview.
 When it says **Release to click**, open your fingers to click or move your
 whole hand with the pinch held to start a drag. A steady hold of more than
@@ -101,9 +116,9 @@ preview or launch with `--no-zoom` for one-hand controls only.
 | Action | How to do it |
 | --- | --- |
 | Move | Point your index finger. The mint skeleton controls the mouse. |
-| Click | Pinch thumb and index briefly, then release in place. |
+| Left-click | Dip and lift your index finger or briefly pinch thumb and index. |
 | Drag | Pinch thumb and index and move your whole hand. Release to drop. |
-| Right-click | Keep the thumb and middle finger together briefly. |
+| Right-click | Dip and lift your middle finger or briefly pinch thumb and middle. |
 | Scroll | Make a V with index and middle fingers, curl the other two and move vertically. |
 | Pause or resume | Hold a fist for 1.5 seconds, then open your hand. |
 
@@ -131,7 +146,8 @@ file and never writes to it.
 - `voice = false` disables microphone capture. `mouth_threshold = 0.10` is the
   inner lip gap divided by mouth width. Raise it if listening starts too easily.
 - Under `[gestures]`, set `palm_cursor = true` to follow the middle knuckle.
-  A higher `sensitivity` reaches the edges with less movement. Increase
+  A higher `sensitivity` reaches the edges with less movement. Set
+  `smoothing` from 0 to 100 or set `air_taps = false` for pinches only. Increase
   `pinch` for less finger contact or `scroll_step` for slower scrolling.
   Lower `min_cutoff` for steadier small movements. Raise `beta` for quicker turns.
 - Add lines to the existing `[macros]` section. Use a new phrase on the left

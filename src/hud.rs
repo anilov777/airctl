@@ -1,10 +1,14 @@
-use crate::{gestures::Hand, vision::Observation};
+use crate::{
+    gestures::{Finger, GestureConfig, Hand},
+    vision::Observation,
+};
 use eframe::egui::{self, Color32, RichText, TextureHandle, TextureOptions, pos2};
 use std::sync::{Arc, Mutex};
 
 pub struct Preview {
     pub rgb: image::RgbImage,
     pub observed: Observation,
+    pub pending_tap: Option<Finger>,
     pub gesture: &'static str,
     pub voice: &'static str,
     pub last: &'static str,
@@ -18,7 +22,7 @@ pub struct View {
     pub paused: bool,
     pub dry_run: bool,
     pub two_hands: bool,
-    pub sensitivity: f32,
+    pub controls: GestureConfig,
     pub adjusting: bool,
 }
 
@@ -68,6 +72,80 @@ fn rate_counts_new_frames_only() {
 
 const MINT: Color32 = Color32::from_rgb(75, 236, 181);
 const GOLD: Color32 = Color32::from_rgb(255, 198, 92);
+
+#[test]
+fn preview_shows_the_correct_button_and_can_turn_taps_off() {
+    use eframe::App;
+    use egui::{Event, PointerButton, RawInput, Rect, Shape};
+    let ctx = egui::Context::default();
+    let view = Arc::new(Mutex::new(View {
+        visible: true,
+        dry_run: true,
+        ..Default::default()
+    }));
+    let mut hud = Hud {
+        view: view.clone(),
+        texture: None,
+        last: None,
+        shown: true,
+        rate: Rate::default(),
+        guide: false,
+    };
+    let mut draw = |events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(920., 810.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let frame = ctx.run(input, |ctx| {
+            hud.update(ctx, &mut eframe::Frame::_new_kittest())
+        });
+        frame
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    for (finger, key) in [(Finger::Index, "L"), (Finger::Middle, "R")] {
+        view.lock().unwrap().frame = Some(Preview {
+            rgb: image::RgbImage::new(64, 48),
+            observed: Observation {
+                hand: Some([[0.5, 0.5, 0.]; 21]),
+                ..Default::default()
+            },
+            pending_tap: Some(finger),
+            gesture: "Tap",
+            voice: "Off",
+            last: "None",
+        });
+        assert!(draw(vec![]).contains_key(key));
+    }
+    for label in ["Sensitivity", "Air taps", "Done"] {
+        let pos = draw(vec![])[label];
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+    }
+    let view = view.lock().unwrap();
+    assert!(!view.adjusting && !view.controls.air_taps);
+}
 
 fn skeleton(ui: &egui::Ui, rect: egui::Rect, points: &Hand, color: Color32) {
     let p = points.map(|[x, y, _]| {
@@ -150,7 +228,8 @@ impl eframe::App for Hud {
                     let mut view = self.view.lock().unwrap();
                     ui.toggle_value(&mut view.two_hands, "Two-hand zoom")
                         .on_hover_text("Automatically detect two pinches moving apart or together");
-                    ui.toggle_value(&mut view.adjusting, "Sensitivity");
+                    ui.toggle_value(&mut view.adjusting, "Sensitivity")
+                        .on_hover_text("Adjust speed, smoothing and air taps with your mouse");
                     let status = if view.adjusting {
                         "ADJUSTING"
                     } else if paused {
@@ -170,26 +249,36 @@ impl eframe::App for Hud {
                     let mut view = self.view.lock().unwrap();
                     if view.adjusting {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Slow");
-                            ui.add(egui::Slider::new(&mut view.sensitivity, 0.1..=5.0)
+                            ui.label("Speed");
+                            ui.add(egui::Slider::new(&mut view.controls.sensitivity, 0.1..=5.0)
                                 .step_by(0.05).fixed_decimals(2).suffix("×"));
-                            ui.label("Fast");
+                            ui.label("Direct");
+                            ui.add(egui::Slider::new(&mut view.controls.smoothing, 0..=100).suffix("%"))
+                                .on_hover_text("Lower for a faster response. Raise for smaller, steadier steps.");
+                            ui.label("Smooth");
+                            ui.checkbox(&mut view.controls.air_taps, "Air taps");
                             if ui.button("Reset").clicked() {
-                                view.sensitivity = crate::gestures::GestureConfig::default().sensitivity;
+                                let defaults = GestureConfig::default();
+                                view.controls.sensitivity = defaults.sensitivity;
+                                view.controls.smoothing = defaults.smoothing;
+                                view.controls.air_taps = defaults.air_taps;
                             }
                             if ui.button("Done").clicked() {
                                 view.adjusting = false;
                             }
                         });
-                        ui.label("Controls paused while adjusting. Choose Done to try the new speed.");
+                        ui.label("Tracking paused while adjusting. Choose Done to try your settings.");
                     }
                 }
                 if self.view.lock().unwrap().two_hands {
                     ui.label("Pinch thumb and index on both hands. Spread to zoom in, bring together to zoom out. Release to stop.");
                 }
                 if self.guide {
-                    ui.label("Point to move  •  Pinch and release to click  •  Pinch and move your hand to drag");
-                    ui.label("Hold thumb and middle together briefly to right-click  •  Move a V vertically to scroll  •  Hold a fist for 1.5 s to pause or resume");
+                    if self.view.lock().unwrap().controls.air_taps {
+                        ui.label("Hold two fingers up. Dip and lift your index for left click or your middle finger for right click.");
+                    }
+                    ui.label("Point to move  •  Pinch thumb and index to click or drag  •  Pinch thumb and middle to right-click");
+                    ui.label("Move a V up or down to scroll  •  Hold a fist for 1.5 s to pause or resume");
                 }
                 if !notice.is_empty() {
                     ui.colored_label(GOLD, notice);
@@ -214,10 +303,25 @@ impl eframe::App for Hud {
                 }
                 if let Some(hand) = &frame.observed.hand {
                     skeleton(ui, rect, hand, MINT);
-                    let tip = hand[8];
-                    ui.painter_at(rect).circle_stroke(
-                        pos2(rect.right()-rect.width()*tip[0],rect.top()+rect.height()*tip[1]),
-                        10., (2., Color32::WHITE));
+                    let tip = hand[frame.pending_tap.map_or(8, Finger::tip)];
+                    let center = pos2(rect.right()-rect.width()*tip[0],rect.top()+rect.height()*tip[1]);
+                    let pen = ui.painter_at(rect);
+                    if let Some(finger) = frame.pending_tap {
+                        let (key, color) = match finger {
+                            Finger::Index => ("L", MINT),
+                            Finger::Middle => ("R", GOLD),
+                        };
+                        pen.circle_stroke(center, 15., (2.5, color));
+                        let offset = egui::vec2(
+                            if center.x + 28. > rect.right() { -17. } else { 17. },
+                            if center.y - 28. < rect.top() { 17. } else { -17. },
+                        );
+                        let badge = center + offset;
+                        pen.circle_filled(badge, 10., color);
+                        pen.text(badge, egui::Align2::CENTER_CENTER, key, egui::FontId::monospace(14.), Color32::BLACK);
+                    } else {
+                        pen.circle_stroke(center, 10., (2., Color32::WHITE));
+                    }
                 }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {

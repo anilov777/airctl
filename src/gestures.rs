@@ -2,6 +2,10 @@ use crate::filter::OneEuro;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[path = "gestures/tap.rs"]
+mod tap;
+pub use tap::Finger;
+
 pub type Hand = [[f32; 3]; 21];
 
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +24,9 @@ pub struct GestureConfig {
     pub pinch: f32,
     /// Movement multiplier around the middle of the camera image.
     pub sensitivity: f32,
+    /// Percentage of the last frame interval used for cursor travel.
+    pub smoothing: u8,
+    pub air_taps: bool,
     pub min_cutoff: f32,
     pub beta: f32,
     /// Fraction of image height per wheel step.
@@ -32,6 +39,8 @@ impl Default for GestureConfig {
             palm_cursor: false,
             pinch: 0.24,
             sensitivity: 1.45,
+            smoothing: 70,
+            air_taps: true,
             min_cutoff: 1.1,
             beta: 12.0,
             scroll_step: 0.04,
@@ -46,6 +55,9 @@ impl GestureConfig {
         }
         if !(0.1..=5.0).contains(&self.sensitivity) {
             return Err("sensitivity must be between 0.1 and 5");
+        }
+        if self.smoothing > 100 {
+            return Err("smoothing must be between 0 and 100");
         }
         if !(0.1..=60.0).contains(&self.min_cutoff) || !(0.0..=100.0).contains(&self.beta) {
             return Err("min_cutoff must be between 0.1 and 60 and beta between 0 and 100");
@@ -133,6 +145,7 @@ pub struct Gestures {
     x: OneEuro,
     y: OneEuro,
     mode: Mode,
+    taps: tap::Taps,
     zoom: Option<Zoom>,
     pointer: Option<[f32; 2]>,
     sample: Option<[f32; 2]>,
@@ -146,6 +159,7 @@ impl Gestures {
             x: OneEuro::new(config.min_cutoff, config.beta),
             y: OneEuro::new(config.min_cutoff, config.beta),
             mode: Mode::Ready,
+            taps: tap::Taps::default(),
             zoom: None,
             pointer: None,
             sample: None,
@@ -168,6 +182,14 @@ impl Gestures {
         self.config.sensitivity = sensitivity;
     }
 
+    pub fn set_air_taps(&mut self, enabled: bool) {
+        self.config.air_taps = enabled;
+    }
+
+    pub fn pending_tap(&self) -> Option<Finger> {
+        self.taps.pending()
+    }
+
     fn reanchor(&mut self) {
         self.x.reset();
         self.y.reset();
@@ -176,6 +198,7 @@ impl Gestures {
 
     /// A lost or interrupted gesture must never click or leave a button down.
     pub fn reset(&mut self) -> Vec<Action> {
+        self.taps = tap::Taps::default();
         self.zoom = None;
         self.reanchor();
         self.pointer = None;
@@ -343,8 +366,10 @@ impl Gestures {
         let middle = distance(h[4], h[12]);
         let pinch = self.config.pinch * palm;
         let release = pinch * 1.45;
+        // Leave room for a close two-finger pointing pose with air taps on.
+        let spread = if self.config.air_taps { 0.30 } else { 0.22 };
         let scrolling =
-            fingers == [true, true, false, false] && distance(h[8], h[12]) > palm * 0.22;
+            fingers == [true, true, false, false] && distance(h[8], h[12]) > palm * spread;
         if paused || bounds.width < 1 || bounds.height < 1 {
             let actions = self.reset();
             self.mode = if index <= release || middle <= release {
@@ -443,6 +468,28 @@ impl Gestures {
             Mode::Ready | Mode::VSign(_) | Mode::Scrolling(_) => {}
         }
 
+        // A pinch takes priority. A dip must finish before scrolling begins.
+        if self.config.air_taps
+            && matches!(self.mode, Mode::Ready | Mode::VSign(_))
+            && index > release
+            && middle > release
+        {
+            if let Some(event) = self.taps.update(h, palm, fingers, now) {
+                self.reanchor();
+                self.mode = Mode::Ready;
+                let (label, action) = match event {
+                    tap::Event::Dip(Finger::Index) => ("Lift index for left click", None),
+                    tap::Event::Dip(Finger::Middle) => ("Lift middle for right click", None),
+                    tap::Event::Cancel => ("Move", None),
+                    tap::Event::Click(Finger::Index) => ("Left click", Some(Action::LeftClick)),
+                    tap::Event::Click(Finger::Middle) => ("Right click", Some(Action::RightClick)),
+                };
+                self.label = label;
+                return action.into_iter().collect();
+            }
+        } else {
+            self.taps = tap::Taps::default();
+        }
         if index <= pinch {
             self.reanchor();
             self.mode = Mode::Pinching(Pinch {
@@ -495,6 +542,7 @@ impl Gestures {
             let delta = y - anchor;
             let ticks = (delta / step) as i32;
             if ticks != 0 {
+                self.taps = tap::Taps::default();
                 self.mode = Mode::Scrolling(y - delta % step);
                 return vec![Action::Scroll(ticks.clamp(-5, 5))];
             }
@@ -553,6 +601,178 @@ mod tests {
             p[1] += dy;
         }
         hand
+    }
+
+    #[test]
+    fn dipping_one_finger_clicks_on_lift_and_keeps_the_original_target() {
+        for dt in [16, 33, 50, 80] {
+            for (tip, finger, click) in [
+                (8, Finger::Index, LeftClick),
+                (12, Finger::Middle, RightClick),
+            ] {
+                let mut g = Gestures::new(GestureConfig::default());
+                let original = step(&mut g, &open(), 0, false);
+                let mut down = open();
+                down[tip][1] += 0.075;
+                assert!(step(&mut g, &down, dt, false).is_empty());
+                assert_eq!(g.pending_tap(), Some(finger));
+                assert!(step(&mut g, &down, 2 * dt, false).is_empty());
+                assert_eq!(step(&mut g, &open(), 3 * dt, false), [click]);
+                assert_eq!(g.pending_tap(), None);
+                assert_eq!(step(&mut g, &open(), 4 * dt, false), original);
+            }
+        }
+    }
+
+    #[test]
+    fn depth_taps_work_in_a_rotated_hand_and_can_switch_buttons() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let rest = open().map(|[x, y, z]| [y, 1. - x, z]);
+        step(&mut g, &rest, 0, false);
+        for (i, tip) in [8, 8, 12, 8].into_iter().enumerate() {
+            let time = (i as u64) * 150;
+            let mut h = rest;
+            h[tip][2] -= 0.08;
+            assert!(step(&mut g, &h, time + 50, false).is_empty());
+            assert!(step(&mut g, &h, time + 100, false).is_empty());
+            assert_eq!(
+                step(&mut g, &rest, time + 150, false),
+                [if tip == 8 { LeftClick } else { RightClick }]
+            );
+        }
+    }
+
+    #[test]
+    fn noisy_ambiguous_and_interrupted_taps_do_not_click() {
+        let rest = open();
+        let mut down = rest;
+        down[8][1] += 0.08;
+        let mut both = down;
+        both[12][1] += 0.08;
+        for (next, t, paused) in [
+            (Some(rest), 100, false),
+            (Some(both), 100, false),
+            (Some(shifted(down, 0.12, 0.)), 100, false),
+            (Some(down), 100, true),
+            (Some(down), 400, false),
+            (Some(curled(4)), 100, false),
+            (None, 100, false),
+        ] {
+            let mut g = Gestures::new(GestureConfig::default());
+            step(&mut g, &rest, 0, false);
+            step(&mut g, &down, 50, false);
+            let mut actions = g.update(next.as_ref(), Duration::from_millis(t), DESKTOP, paused);
+            actions.extend(step(&mut g, &rest, t + 50, false));
+            assert!(actions.iter().all(|a| matches!(a, Move(..))));
+        }
+    }
+
+    #[test]
+    fn pinch_and_zoom_take_priority_over_a_pending_tap() {
+        let mut down = open();
+        down[8][1] += 0.08;
+        for zoom in [false, true] {
+            let mut g = Gestures::new(GestureConfig::default());
+            step(&mut g, &open(), 0, false);
+            step(&mut g, &down, 50, false);
+            step(&mut g, &down, 100, false);
+            if zoom {
+                assert!(
+                    g.pair(
+                        &pinch(8),
+                        &shifted(pinch(8), 0.3, 0.),
+                        Duration::from_millis(150),
+                        false,
+                        DESKTOP
+                    )
+                    .is_empty()
+                );
+                assert!(
+                    step(&mut g, &open(), 200, false)
+                        .iter()
+                        .all(|a| matches!(a, Move(..)))
+                );
+            } else {
+                assert!(step(&mut g, &pinch(8), 150, false).is_empty());
+                assert!(step(&mut g, &pinch(8), 200, false).is_empty());
+                assert_eq!(step(&mut g, &open(), 250, false), [LeftClick]);
+            }
+            assert_eq!(g.pending_tap(), None);
+        }
+    }
+
+    #[test]
+    fn a_gradual_dip_works_but_a_gap_before_lifting_cancels_the_click() {
+        for delay in [16, 150] {
+            let mut g = Gestures::new(GestureConfig::default());
+            let mut time = 0;
+            for n in [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2] {
+                let mut h = open();
+                h[8][1] += 0.012 * n as f32;
+                assert!(
+                    step(&mut g, &h, time, false)
+                        .iter()
+                        .all(|a| matches!(a, Move(..)))
+                );
+                time += 16;
+            }
+            let events = step(&mut g, &open(), time - 16 + delay, false);
+            assert_eq!(events.contains(&LeftClick), delay == 16);
+        }
+    }
+
+    #[test]
+    fn close_fingers_point_and_tap_but_a_spread_v_scrolls() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let mut rest = curled(2);
+        rest[12][0] -= 0.03;
+        let start = step(&mut g, &rest, 0, false);
+        let rest = shifted(rest, 0., 0.08);
+        let next = step(&mut g, &rest, 50, false);
+        assert!(matches!(next[..], [Move(..)]));
+        assert_ne!(start, next);
+        let mut down = rest;
+        down[12][1] += 0.08;
+        assert!(step(&mut g, &down, 100, false).is_empty());
+        assert!(step(&mut g, &down, 150, false).is_empty());
+        assert_eq!(step(&mut g, &rest, 200, false), [RightClick]);
+        assert!(step(&mut g, &curled(2), 250, false).is_empty());
+        assert_eq!(
+            step(&mut g, &shifted(curled(2), 0., 0.09), 300, false),
+            [Scroll(2)]
+        );
+    }
+
+    #[test]
+    fn moving_the_hand_or_both_fingers_together_never_taps() {
+        let mut g = Gestures::new(GestureConfig::default());
+        for i in 0..100 {
+            let mut h = shifted(open(), i as f32 * 0.001, 0.);
+            let y = if i % 4 < 2 { 0.1 } else { 0. };
+            h[8][1] += y;
+            h[12][1] += y;
+            assert!(
+                step(&mut g, &h, i * 50, false)
+                    .iter()
+                    .all(|a| matches!(a, Move(..)))
+            );
+        }
+    }
+
+    #[test]
+    fn disabling_air_taps_still_allows_pinch_clicks() {
+        let mut g = Gestures::new(GestureConfig::default());
+        g.set_air_taps(false);
+        let mut down = open();
+        down[12][1] += 0.08;
+        for (i, h) in [open(), down, down, open()].iter().enumerate() {
+            assert!(matches!(
+                step(&mut g, h, i as u64 * 50, false)[..],
+                [Move(..)]
+            ));
+        }
+        assert!(step(&mut g, &pinch(12), 200, false).is_empty());
+        assert_eq!(step(&mut g, &pinch(12), 250, false), [RightClick]);
     }
 
     #[test]
