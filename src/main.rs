@@ -50,7 +50,7 @@ fn launch() -> Result<()> {
                 arg.as_str(),
                 "--cpu" | "--dry-run" | "--hud" | "--no-voice" | "--check-models"
             ),
-            "Unknown option {arg}"
+            "Unknown option. Use --cpu, --dry-run, --hud, --no-voice or --check-models"
         );
     }
     let flag = |name: &str| args.iter().any(|arg| arg == name);
@@ -74,11 +74,7 @@ fn launch() -> Result<()> {
             "Unexpected detection on a blank frame"
         );
         if voice {
-            let config = if path.is_file() {
-                config::load(&path)?.0
-            } else {
-                config::Config::default()
-            };
+            let config = config::load(&path)?.0;
             let model = dir.join(config.voice_model.filename());
             whisper_rs::install_logging_hooks();
             let ctx = whisper_rs::WhisperContext::new_with_params(&model, Default::default())?;

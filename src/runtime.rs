@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 
 pub fn models() -> Result<PathBuf> {
@@ -36,8 +36,15 @@ pub fn init(dir: &Path, cpu: bool) -> Result<()> {
         let _ = cpu;
         dir.join("libonnxruntime.dylib")
     };
-    ort::init_from(&path)
+    let configured = ort::init_from(&path)
         .with_context(|| format!("Cannot load {}", path.display()))?
+        .with_telemetry(false)
         .commit();
+    ensure!(
+        configured,
+        "Could not apply the offline settings to ONNX Runtime"
+    );
+    ort::environment::Environment::current()
+        .context("Cannot start ONNX Runtime with telemetry off")?;
     Ok(())
 }

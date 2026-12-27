@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperState};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext};
 
 use crate::gate::{Decision, Gate};
 
@@ -74,7 +74,10 @@ impl Ring {
     fn advance(&mut self, decision: Decision, clip: &mut Vec<f32>) -> Result<Option<Vec<f32>>> {
         if decision != Decision::Discard {
             self.broken |= clip.len() + self.samples.len() > MAX_SAMPLES;
-            if !self.broken {
+            if self.broken {
+                self.samples.clear();
+                *clip = Vec::new();
+            } else {
                 clip.extend(self.samples.drain(..));
             }
         }
@@ -98,7 +101,7 @@ impl Ring {
         {
             return Ok(Some(std::mem::take(clip)));
         }
-        clip.clear();
+        *clip = Vec::new();
         ensure!(
             !broken || decision == Decision::Discard,
             "Skipped unclear or long audio. Speak in phrases under 28 seconds."
@@ -141,14 +144,16 @@ impl Voice {
         std::thread::Builder::new()
             .name("speech".into())
             .spawn(move || {
-                // Load the model on the first confirmed phrase, then reuse the state.
-                let mut state = None;
+                let mut context = None;
                 for job in jobs {
                     if current.load(Ordering::Relaxed) != job.generation {
                         continue;
                     }
-                    let result = transcribe(&model, &mut state, &job.samples);
-                    if matches!(&result, Ok(text) if text.is_empty()) {
+                    let result = transcribe(&model, &mut context, &job.samples);
+                    drop(job.samples);
+                    if current.load(Ordering::Relaxed) != job.generation
+                        || matches!(&result, Ok(text) if text.is_empty())
+                    {
                         continue;
                     }
                     if reply_tx
@@ -181,6 +186,11 @@ impl Voice {
         if paused {
             // Invalidate queued clips and any answer that arrives after resume.
             self.generation.fetch_add(1, Ordering::Relaxed);
+            while let Ok(reply) = self.replies.try_recv() {
+                if let Reply::DeviceError(err) = reply {
+                    self.error = Some(anyhow!("Microphone error: {err}"));
+                }
+            }
         }
         let decision = self
             .gate
@@ -282,17 +292,22 @@ fn microphone(ring: Arc<Mutex<Ring>>, tx: SyncSender<Reply>) -> Result<cpal::Str
     Ok(stream)
 }
 
-fn transcribe(model: &Path, state: &mut Option<WhisperState>, samples: &[f32]) -> Result<String> {
-    let state = match state {
+fn transcribe(
+    model: &Path,
+    context: &mut Option<WhisperContext>,
+    samples: &[f32],
+) -> Result<String> {
+    let model = match context {
         Some(existing) => existing,
         None => {
             // The default native logger can print individual words even with
             // realtime printing disabled. Keep dictation out of terminal logs.
             whisper_rs::install_logging_hooks();
-            let context = WhisperContext::new_with_params(model, Default::default())?;
-            state.insert(context.create_state()?)
+            context.insert(WhisperContext::new_with_params(model, Default::default())?)
         }
     };
+    // Keep the model loaded, but release the decoder's audio and text after each phrase.
+    let mut state = model.create_state()?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_n_threads(std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) as i32);
     params.set_language(Some("en"));
@@ -420,6 +435,23 @@ mod tests {
             ring.advance(Decision::Finish { next: None }, &mut clip)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn an_overlong_phrase_is_released_even_if_the_mouth_stays_open() {
+        let mut ring = Ring::new();
+        let mut clip = vec![0.5; MAX_SAMPLES];
+        ring.samples.push_back(0.5);
+        let open = Decision::Buffer {
+            confirmed: true,
+            until: Instant::now() + Duration::from_millis(400),
+        };
+        assert!(ring.advance(open, &mut clip).unwrap().is_none());
+        assert!(clip.is_empty() && ring.samples.is_empty());
+        assert!(
+            ring.advance(Decision::Finish { next: None }, &mut clip)
+                .is_err()
         );
     }
 

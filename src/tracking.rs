@@ -93,7 +93,7 @@ impl Tracker {
         let mut paused = false;
         let mut notice = String::new();
         let mut voice = self.microphone(&config, &mut notice);
-        let mut last = String::from("None");
+        let mut last = None;
         let start = Instant::now();
         let mut last_frame = start;
         let mut accept_after = start;
@@ -101,6 +101,7 @@ impl Tracker {
         while !stop.load(Ordering::Acquire) {
             let capture = rx.recv_timeout(Duration::from_millis(50));
             for event in control.try_iter() {
+                last = None;
                 desktop.apply(gestures.reset(), &mut paused)?;
                 if let Some(v) = &mut voice {
                     v.update(None, config.mouth_threshold, true, Instant::now());
@@ -179,7 +180,8 @@ impl Tracker {
                     match result {
                         Ok(text) => {
                             if let Some(command) = router.parse(&text) {
-                                last = text;
+                                last = Some((command.label(), Instant::now()));
+                                drop(text);
                                 desktop.command(command, &mut paused)?;
                                 if paused {
                                     gestures.reset();
@@ -192,13 +194,16 @@ impl Tracker {
                     }
                 }
             }
+            if last.is_some_and(|(_, when)| when.elapsed() >= Duration::from_secs(3)) {
+                last = None;
+            }
             self.publish(&wake, paused, &notice, || {
                 Some(Preview {
                     rgb: frame.into_preview(),
                     observed: obs,
                     gesture: gestures.label(),
                     voice: if paused { "Paused" } else { state },
-                    last: last.clone(),
+                    last: last.map_or("None", |(label, _)| label),
                 })
             });
         }

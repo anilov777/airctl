@@ -18,6 +18,24 @@ pub enum Command {
     Type(String),
 }
 
+impl Command {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::Undo => "Undo",
+            Self::SwitchWindow => "Switch window",
+            Self::CloseWindow => "Close window",
+            Self::ScrollUp => "Scroll up",
+            Self::ScrollDown => "Scroll down",
+            Self::PressEnter => "Press enter",
+            Self::Mute => "Mute",
+            Self::Pause => "Pause",
+            Self::Type(_) => "Dictation",
+        }
+    }
+}
+
 /// Interpret speech without granting a recognizer direct access to the keyboard.
 pub trait CommandExecutor {
     type Response<'a>: Future<Output = Option<Command>> + Send
@@ -72,13 +90,12 @@ impl LocalCommandRouter {
             let key = normalize(phrase);
             ensure!(
                 !key.is_empty() && key != "type" && builtin(phrase).is_none(),
-                "Use a unique, non-empty phrase for the voice macro {phrase:?}"
+                "Use a unique, non-empty phrase for each voice macro"
             );
-            let command = builtin(action)
-                .with_context(|| format!("Unknown action for the voice macro {phrase:?}"))?;
+            let command = builtin(action).context("Unknown action in a voice macro")?;
             ensure!(
                 router.macros.insert(key, command).is_none(),
-                "Duplicate voice macro {phrase:?}"
+                "Duplicate voice macro"
             );
         }
         Ok(router)
@@ -100,6 +117,19 @@ impl CommandExecutor for LocalCommandRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_labels_never_include_dictation_or_macro_phrases() {
+        let router = LocalCommandRouter::new(&BTreeMap::from([(
+            "private phrase".into(),
+            "type private text".into(),
+        )]))
+        .unwrap();
+        for phrase in ["type secret words", "private phrase"] {
+            assert_eq!(router.parse(phrase).unwrap().label(), "Dictation");
+        }
+        assert_eq!(router.parse("copy").unwrap().label(), "Copy");
+    }
 
     #[test]
     fn only_complete_commands_trigger_input() {

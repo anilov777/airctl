@@ -249,6 +249,7 @@ pub fn run(
         signal.notify();
     })?;
     let options = eframe::NativeOptions {
+        persist_window: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([530., 486.])
             .with_min_inner_size([360., 300.])

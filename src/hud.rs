@@ -7,7 +7,7 @@ pub struct Preview {
     pub observed: Observation,
     pub gesture: &'static str,
     pub voice: &'static str,
-    pub last: String,
+    pub last: &'static str,
 }
 
 #[derive(Default)]
@@ -57,6 +57,10 @@ fn skeleton(ui: &egui::Ui, rect: egui::Rect, points: &Hand, color: Color32) {
 }
 
 impl eframe::App for Hud {
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let (new, visible, paused, dry_run, notice) = {
             let mut view = self.view.lock().unwrap();
@@ -148,7 +152,7 @@ impl eframe::App for Hud {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Last command");
-                    ui.add(egui::Label::new(&frame.last).truncate());
+                    ui.label(frame.last);
                 });
             });
     }

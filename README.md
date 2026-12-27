@@ -1,8 +1,9 @@
 # airctl
 
 Move the mouse with a hand and speak short commands on Windows 11 or macOS.
-After setup, video and speech stay on this computer. There is no sign-in, server,
-or network connection needed to run the app.
+After setup, airctl runs offline. It doesn’t save recordings, transcripts,
+command history or usage statistics. No sign-in is required.
+See [what airctl can access and how to check it](PRIVACY.md).
 
 Start in preview mode. Check the skeleton and the voice indicator before enabling
 input. The active window receives clicks, typing and shortcuts. Speech recognition
@@ -78,9 +79,12 @@ Resume with the tray or a fist.
 
 ## Settings
 
-First run creates `~/.config/airctl/config.toml` (on Windows, under
-`%USERPROFILE%\.config\airctl`). Edit the existing values and select
-**Reload Config**. A bad edit leaves the previous settings in use.
+The defaults work without a settings file. To customize them, create the
+folder and copy [settings.example.toml](settings.example.toml) to
+`~/.config/airctl/config.toml` (on Windows, `%USERPROFILE%\.config\airctl\config.toml`).
+If the file already exists, edit it directly. Choose **Reload Config** to apply
+changes. A bad edit leaves the previous settings in use. airctl reads this
+file and never writes to it.
 
 - `camera = 0` selects the first camera. Increase it to try another.
 - `voice = false` disables microphone capture. `mouth_threshold = 0.10` is the
@@ -130,3 +134,11 @@ Run `cargo test --locked --all-features` and
 The automatic tests use synthetic input and do not move the mouse or require a webcam.
 After downloading the models, run `cargo run --locked -- --check-models --cpu` to
 load them and check a blank frame without starting the camera or microphone.
+
+## License
+
+Copyright © 2026 anilov777. The airctl source code is available under the
+[MIT License](LICENSE). You can use, change and share it with the copyright
+and license notice. Dependencies, models and optional graphics libraries
+have their own terms. See [the download list](scripts/models.txt) and
+[the list of Rust dependencies](Cargo.lock).

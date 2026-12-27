@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -56,13 +56,16 @@ pub fn path() -> Result<PathBuf> {
 }
 
 pub fn load(path: &Path) -> Result<(Config, LocalCommandRouter)> {
-    if !path.try_exists()? {
-        fs::create_dir_all(path.parent().context("Invalid config path")?)?;
-        let mut file = fs::File::create_new(path)?;
-        file.write_all(toml::to_string_pretty(&Config::default())?.as_bytes())?;
-    }
-    let data = fs::read_to_string(path)?;
-    let config: Config = toml::from_str(&data).context("Check config.toml")?;
+    let data = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Ok((Config::default(), LocalCommandRouter::default()));
+        }
+        Err(e) => return Err(e).context("Cannot read config.toml"),
+    };
+    // Parser errors include the original line, which can contain private macro text.
+    let config: Config = toml::from_str(&data)
+        .map_err(|_| anyhow::anyhow!("Check config.toml syntax and field names"))?;
     config.gestures.validate().map_err(anyhow::Error::msg)?;
     ensure!(
         (0.01..=1.).contains(&config.mouth_threshold),
@@ -78,16 +81,28 @@ mod tests {
     use crate::commands::Command;
 
     #[test]
-    fn first_run_reload_and_bad_edits() -> Result<()> {
+    fn first_run_uses_defaults_without_creating_files() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("airctl-missing-{}", std::process::id()));
+        let (config, router) = load(&dir.join("config.toml"))?;
+        assert!(config.voice);
+        assert_eq!(router.parse("copy"), Some(Command::Copy));
+        assert!(!dir.try_exists()?);
+        assert_eq!(
+            toml::to_string_pretty(&config)?,
+            include_str!("../settings.example.toml").replace("\r\n", "\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reload_never_rewrites_settings_or_echoes_private_values() -> Result<()> {
         let dir = std::env::temp_dir().join(format!(
             "airctl-test-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
         let path = dir.join("config.toml");
-        let (original, _) = load(&path)?;
-        assert!(original.voice);
-        assert!(fs::read_to_string(&path)?.contains("[gestures]"));
+        fs::create_dir(&dir)?;
         let edited = "voice=false\n[macros]\n'add name'='type Sam'\n";
         fs::write(&path, edited)?;
         let (new, router) = load(&path)?;
@@ -100,9 +115,12 @@ mod tests {
             "[gestures]\npinch=-1",
             "voiec=false",
             "[macros]\nx='launch'",
+            "[macros]\n'private phrase'='private invalid action'",
+            "voice='private value'",
         ] {
             fs::write(&path, invalid)?;
-            assert!(load(&path).is_err());
+            let error = load(&path).err().expect("invalid settings");
+            assert!(!format!("{error:#}").contains("private"));
             assert_eq!(fs::read_to_string(&path)?, invalid);
         }
         fs::remove_file(path)?;

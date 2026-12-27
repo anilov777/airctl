@@ -1,0 +1,14 @@
+camera = 0
+voice = true
+voice_model = "tiny"
+mouth_threshold = 0.1
+
+[gestures]
+palm_cursor = false
+pinch = 0.24
+sensitivity = 1.45
+min_cutoff = 1.1
+beta = 12.0
+scroll_step = 0.04
+
+[macros]
