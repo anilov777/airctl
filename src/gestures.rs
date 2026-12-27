@@ -65,6 +65,8 @@ pub enum Action {
     LeftUp,
     RightClick,
     Scroll(i32),
+    ZoomIn,
+    ZoomOut,
     TogglePause,
 }
 
@@ -99,6 +101,7 @@ pub struct Gestures {
     x: OneEuro,
     y: OneEuro,
     mode: Mode,
+    zoom: Option<(f32, Duration)>,
     label: &'static str,
 }
 
@@ -109,6 +112,7 @@ impl Gestures {
             x: OneEuro::new(config.min_cutoff, config.beta),
             y: OneEuro::new(config.min_cutoff, config.beta),
             mode: Mode::Ready,
+            zoom: None,
             label: "No hand",
         }
     }
@@ -126,6 +130,7 @@ impl Gestures {
 
     /// A lost or interrupted gesture must never click or leave a button down.
     pub fn reset(&mut self) -> Vec<Action> {
+        self.zoom = None;
         self.x.reset();
         self.y.reset();
         self.label = "No hand";
@@ -155,6 +160,45 @@ impl Gestures {
         )
     }
 
+    pub fn change_mode(&mut self) -> Vec<Action> {
+        let release = self.reset();
+        self.mode = Mode::WaitForRelease;
+        release
+    }
+
+    pub fn pair(&mut self, a: &Hand, b: &Hand, now: Duration, paused: bool) -> Vec<Action> {
+        let previous = self.zoom;
+        let mut actions = self.change_mode();
+        let pinched = |h: &Hand| {
+            let palm = distance(h[5], h[17]).max(distance(h[0], h[9]));
+            palm >= 0.01
+                && h.iter().flatten().all(|p| p.is_finite())
+                && distance(h[4], h[8])
+                    <= self.config.pinch * palm * if previous.is_some() { 1.45 } else { 1. }
+        };
+        self.label = if paused { "Paused" } else { "Pinch both hands" };
+        if paused || !pinched(a) || !pinched(b) {
+            return actions;
+        }
+        let span = distance(a[8], b[8]);
+        let (anchor, last) = previous.unwrap_or((span, now));
+        self.label = "Zoom ready";
+        if (span - anchor).abs() >= 0.055 && now.saturating_sub(last) >= Duration::from_millis(100)
+        {
+            if span > anchor {
+                self.label = "Zoom in";
+                actions.push(Action::ZoomIn);
+            } else {
+                self.label = "Zoom out";
+                actions.push(Action::ZoomOut);
+            }
+            self.zoom = Some((span, now));
+        } else {
+            self.zoom = Some((anchor, last));
+        }
+        actions
+    }
+
     /// Pass unmirrored camera coordinates and a monotonic time. A positive
     /// wheel step scrolls down. Keep calling this while paused to allow resume.
     pub fn update(
@@ -167,42 +211,7 @@ impl Gestures {
         let Some(h) = hand else {
             return self.reset();
         };
-        self.control(h, h, now, bounds, paused)
-    }
-
-    pub fn pair(
-        &mut self,
-        aim: Option<&Hand>,
-        action: Option<&Hand>,
-        now: Duration,
-        bounds: Bounds,
-        paused: bool,
-    ) -> Vec<Action> {
-        if let (Some(aim), Some(action)) = (aim, action)
-            && action[9][0] - aim[9][0] > 0.08
-            && aim.iter().flatten().all(|p| p.is_finite())
-        {
-            return self.control(action, aim, now, bounds, paused);
-        }
-        let release = self.reset();
-        self.label = "Separate both hands";
-        release
-    }
-
-    pub fn change_mode(&mut self) -> Vec<Action> {
-        let release = self.reset();
-        self.mode = Mode::WaitForRelease;
-        release
-    }
-
-    fn control(
-        &mut self,
-        h: &Hand,
-        aim: &Hand,
-        now: Duration,
-        bounds: Bounds,
-        paused: bool,
-    ) -> Vec<Action> {
+        self.zoom = None;
         let palm = distance(h[5], h[17]).max(distance(h[0], h[9]));
         if !h.iter().flatten().all(|v| v.is_finite()) || !palm.is_finite() || palm < 0.01 {
             return self.reset();
@@ -264,11 +273,11 @@ impl Gestures {
                 if now.saturating_sub(start) > Duration::from_millis(250) {
                     self.mode = Mode::Dragging;
                     self.label = "Drag";
-                    return vec![Action::LeftDown, self.cursor(aim, now, bounds)];
+                    return vec![Action::LeftDown, self.cursor(h, now, bounds)];
                 }
                 return Vec::new();
             }
-            Mode::Dragging => return vec![self.cursor(aim, now, bounds)],
+            Mode::Dragging => return vec![self.cursor(h, now, bounds)],
             Mode::Right if middle <= release => return Vec::new(),
             Mode::Right | Mode::WaitForRelease | Mode::Fist(_) | Mode::HeldFist => {
                 if index <= release || middle <= release {
@@ -308,7 +317,7 @@ impl Gestures {
         }
         self.label = "Move";
         self.mode = Mode::Ready;
-        vec![self.cursor(aim, now, bounds)]
+        vec![self.cursor(h, now, bounds)]
     }
 }
 
@@ -354,26 +363,45 @@ mod tests {
     }
 
     #[test]
-    fn separate_hands_aim_and_drag_and_loss_releases_once() {
+    fn pinches_zoom_both_ways_without_repeating_or_clicking() {
         let mut g = Gestures::new(GestureConfig::default());
-        let mut aim = open();
-        for p in &mut aim {
-            p[0] -= 0.25;
-        }
-        let action = open();
-        let pinch = pinch(8);
-        let pair = |g: &mut Gestures, h: Option<&Hand>, ms| {
-            g.pair(Some(&aim), h, Duration::from_millis(ms), DESKTOP, false)
+        let a = pinch(8);
+        let mut zoom = |span: f32, ms| {
+            let mut b = a;
+            for p in &mut b {
+                p[0] += span;
+            }
+            g.pair(&a, &b, Duration::from_millis(ms), false)
         };
-        let target = step(&mut Gestures::new(GestureConfig::default()), &aim, 0, false)[0];
-        assert_eq!(pair(&mut g, Some(&action), 0), [target]);
-        assert!(pair(&mut g, Some(&pinch), 50).is_empty());
-        assert_eq!(pair(&mut g, Some(&action), 120), [LeftClick]);
-        assert!(pair(&mut g, Some(&pinch), 200).is_empty());
-        assert_eq!(pair(&mut g, Some(&pinch), 500), [LeftDown, target]);
-        assert_eq!(pair(&mut g, None, 530), [LeftUp]);
-        assert!(pair(&mut g, Some(&pinch), 550).is_empty());
-        assert!(pair(&mut g, Some(&aim), 580).is_empty());
+        assert!(zoom(0.25, 0).is_empty());
+        assert!(zoom(0.26, 50).is_empty());
+        assert_eq!(zoom(0.34, 120), [ZoomIn]);
+        assert!(zoom(0.34, 250).is_empty());
+        assert_eq!(zoom(0.22, 350), [ZoomOut]);
+        assert!(
+            g.pair(&a, &open(), Duration::from_millis(400), false)
+                .is_empty()
+        );
+        assert!(step(&mut g, &a, 450, false).is_empty());
+        assert!(!step(&mut g, &open(), 500, false).contains(&LeftClick));
+    }
+
+    #[test]
+    fn zoom_cancels_drag_and_reanchors_after_pause_or_loss() {
+        let mut g = Gestures::new(GestureConfig::default());
+        let a = pinch(8);
+        let mut b = a;
+        for p in &mut b {
+            p[0] += 0.3;
+        }
+        step(&mut g, &a, 0, false);
+        assert!(step(&mut g, &a, 300, false).contains(&LeftDown));
+        assert_eq!(g.pair(&a, &b, Duration::from_millis(350), false), [LeftUp]);
+        assert!(g.pair(&a, &b, Duration::from_millis(500), true).is_empty());
+        assert!(g.zoom.is_none());
+        g.pair(&a, &b, Duration::from_millis(600), false);
+        g.reset();
+        assert!(g.zoom.is_none());
     }
 
     #[test]

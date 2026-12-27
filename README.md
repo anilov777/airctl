@@ -64,11 +64,14 @@ airctl looks for faster supported camera modes and smooths cursor travel
 between observations for up to 20 milliseconds. It never predicts motion
 past the last measured point.
 
-**Two hands** is optional and lasts until you switch it off or quit. In the
-mirrored preview, point with the hand on the right (mint) and use the hand
-on the left (gold) for the gestures below. Keep both hands visible and
-apart. Losing a hand or bringing them too close cancels a pending click
-and releases a drag. Use the tray to resume if you cannot show both hands.
+Enable **Two-hand zoom** in the preview, then focus the app you want to zoom.
+Show both hands before pinching thumb and index on each hand. Spread them
+apart to zoom in or bring them together to zoom out. Release either pinch
+to stop. This uses the active app’s Ctrl +/− shortcuts on Windows or
+Command +/− on macOS. Apps without these shortcuts may behave differently.
+With both hands visible, mouse gestures are suspended. Lower one hand
+and open the other to resume normal controls. The toggle resets on quit.
+Launch with `--zoom` to start with two-hand zoom enabled.
 
 | Action | How to do it |
 | --- | --- |

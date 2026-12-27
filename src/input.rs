@@ -106,6 +106,23 @@ impl Desktop {
                 }
                 Action::RightClick => mouse.button(Button::Right, Direction::Click)?,
                 Action::Scroll(n) => mouse.scroll(n, Axis::Vertical)?,
+                Action::ZoomIn | Action::ZoomOut => {
+                    use enigo::{Key, Keyboard};
+                    #[cfg(windows)]
+                    let (modifier, plus, minus) = (Key::Control, Key::OEMPlus, Key::OEMMinus);
+                    #[cfg(target_os = "macos")]
+                    let (modifier, plus, minus) = (Key::Meta, Key::Unicode('='), Key::Unicode('-'));
+                    let key = if action == Action::ZoomIn {
+                        plus
+                    } else {
+                        minus
+                    };
+                    mouse.key(modifier, Direction::Press)?;
+                    let result = mouse.key(key, Direction::Click);
+                    let release = mouse.key(modifier, Direction::Release);
+                    result?;
+                    release?;
+                }
                 Action::TogglePause => unreachable!(),
             }
         }

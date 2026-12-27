@@ -172,7 +172,7 @@ impl Tracker {
             }
             last_frame = frame.time;
             let image = &frame.image;
-            let mut obs = vision.infer(image, image.width(), image.height())?;
+            let obs = vision.infer(image, image.width(), image.height())?;
             if stop.load(Ordering::Acquire) {
                 break;
             }
@@ -189,19 +189,8 @@ impl Tracker {
                 two_hands = split;
             }
             let time = frame.time.duration_since(start);
-            let actions = if two_hands {
-                if let (Some(a), Some(b)) = (&obs.hand, &obs.other_hand)
-                    && a[9][0] > b[9][0]
-                {
-                    std::mem::swap(&mut obs.hand, &mut obs.other_hand);
-                }
-                gestures.pair(
-                    obs.hand.as_ref(),
-                    obs.other_hand.as_ref(),
-                    time,
-                    input::bounds(),
-                    paused,
-                )
+            let actions = if two_hands && let (Some(a), Some(b)) = (&obs.hand, &obs.other_hand) {
+                gestures.pair(a, b, time, paused)
             } else {
                 gestures.update(obs.hand.as_ref(), time, input::bounds(), paused)
             };

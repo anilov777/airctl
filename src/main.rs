@@ -48,15 +48,16 @@ fn launch() -> Result<()> {
         anyhow::ensure!(
             matches!(
                 arg.as_str(),
-                "--cpu" | "--dry-run" | "--hud" | "--no-voice" | "--check-models"
+                "--cpu" | "--dry-run" | "--hud" | "--zoom" | "--no-voice" | "--check-models"
             ),
-            "Unknown option. Use --cpu, --dry-run, --hud, --no-voice or --check-models"
+            "Unknown option. Use --cpu, --dry-run, --hud, --zoom, --no-voice or --check-models"
         );
     }
     let flag = |name: &str| args.iter().any(|arg| arg == name);
     let view = Arc::new(Mutex::new(hud::View {
         dry_run: flag("--dry-run"),
         visible: flag("--hud"),
+        two_hands: flag("--zoom"),
         notice: "Starting camera".into(),
         ..Default::default()
     }));

@@ -146,7 +146,7 @@ impl eframe::App for Hud {
                     }
                     ui.toggle_value(&mut self.guide,"Gestures");
                     let mut view = self.view.lock().unwrap();
-                    ui.toggle_value(&mut view.two_hands,"Two hands");
+                    ui.toggle_value(&mut view.two_hands,"Two-hand zoom");
                     let status = if paused {
                         "PAUSED"
                     } else if dry_run {
@@ -161,7 +161,7 @@ impl eframe::App for Hud {
                     }));
                 });
                 if self.view.lock().unwrap().two_hands {
-                    ui.label("Right side (mint) aims. Left side (gold) gestures. Keep both hands apart.");
+                    ui.label("Pinch thumb and index on both hands. Spread to zoom in, bring together to zoom out. Release to stop.");
                 }
                 if self.guide {
                     ui.label("Point to move  •  Pinch thumb and index to click  •  Hold for 250 ms and move to drag");
